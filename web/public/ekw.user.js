@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.4.0
+// @version      5.4.1
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -207,6 +207,9 @@
       say(`Zapisano do bazy: ${numer} – nie została odnaleziona w EKW`);
       setQueue(getQueue().filter((k) => k !== numer)); renderQueue();
     } catch (e) { say('Błąd zapisu: ' + e.message, false); }
+    // po zapisie (udanym lub nie) wracamy do kryteriów, żeby można było wpisać kolejną księgę
+    const back = document.querySelector('#powrotDoKryterii');
+    if (back && !back.disabled) setTimeout(() => back.click(), 300);
     return true;
   }
 
