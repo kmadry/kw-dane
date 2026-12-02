@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.3.0
+// @version      5.3.1
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -128,7 +128,7 @@
   const box = document.createElement('div');
   box.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:99999;width:360px;background:#fff;border:2px solid #0a3d6b;border-radius:8px;padding:10px;font:13px/1.4 Arial;box-shadow:0 4px 16px #0005;color:#111';
   box.innerHTML = `
-    <b>EKW → baza</b> <a href="#" id="ekw-min" style="float:right">_</a>
+    <b>EKW → baza</b> <span style="font-size:11px;color:#666">v${(typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '?'}</span> <a href="#" id="ekw-min" style="float:right">_</a>
     <div id="ekw-body">
       <div id="ekw-last" style="margin:4px 0"></div>
       <div id="ekw-auth" style="display:none">
