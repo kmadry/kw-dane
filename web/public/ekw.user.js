@@ -1,13 +1,15 @@
 // ==UserScript==
-// @name         EKW – zapis ksiąg wieczystych do bazy (z logowaniem)
+// @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      4.0.0
-// @description  Po zalogowaniu (e-mail + hasło) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
+// @version      5.0.0
+// @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
 // @connect      pcokxvhnouzskiwictxy.supabase.co
+// @updateURL    https://kw-dane.vercel.app/ekw.user.js
+// @downloadURL  https://kw-dane.vercel.app/ekw.user.js
 // ==/UserScript==
 
 (function () {
@@ -83,21 +85,16 @@
   const setSession = (s) => GM_setValue('kw_session', JSON.stringify(s));
   const keep = (r) => ({ access_token: r.access_token, refresh_token: r.refresh_token, expires_at: r.expires_at || Math.floor(Date.now() / 1000) + (r.expires_in || 3600), email: r.user?.email });
 
-  async function login(email, password) {
-    const r = await http('POST', '/auth/v1/token?grant_type=password', { body: { email, password } });
-    setSession(keep(r));
-  }
-  async function signup(email, password) {
-    const r = await http('POST', '/auth/v1/signup', { body: { email, password } });
-    if (r && r.access_token) { setSession(keep(r)); return true; }
-    return false; // wymagane potwierdzenie e-mail
+  async function pair(code) {
+    const r = await http('POST', '/functions/v1/kw-pair', { body: { code } });
+    setSession({ access_token: r.access_token, refresh_token: r.refresh_token, expires_at: r.expires_at, email: r.email });
   }
   async function accessToken() {
     let s = getSession();
     if (!s) throw new Error('Nie zalogowano');
     if (s.expires_at - 60 < Date.now() / 1000) {
       try { const r = await http('POST', '/auth/v1/token?grant_type=refresh_token', { body: { refresh_token: s.refresh_token } }); s = { ...keep(r), email: s.email }; setSession(s); }
-      catch (e) { setSession(null); throw new Error('Sesja wygasła – zaloguj się ponownie'); }
+      catch (e) { setSession(null); throw new Error('Sesja wygasła – sparuj skrypt ponownie'); }
     }
     return s.access_token;
   }
@@ -114,18 +111,14 @@
     <div id="ekw-body">
       <div id="ekw-last" style="margin:4px 0"></div>
       <div id="ekw-auth" style="display:none">
-        <input id="ekw-email" type="email" placeholder="e-mail" autocomplete="username" style="width:100%;box-sizing:border-box;margin:2px 0">
-        <input id="ekw-pass" type="password" placeholder="hasło" autocomplete="current-password" style="width:100%;box-sizing:border-box;margin:2px 0">
-        <button id="ekw-login">Zaloguj</button> <button id="ekw-signup">Załóż konto</button>
+        <div style="font-size:12px;margin-bottom:4px">Wpisz kod parowania z aplikacji (zakładka „Połącz skrypt z EKW”).</div>
+        <input id="ekw-code" placeholder="KOD (8 znaków)" maxlength="8" style="width:100%;box-sizing:border-box;margin:2px 0;text-transform:uppercase">
+        <button id="ekw-pair">Połącz</button>
       </div>
       <div id="ekw-main" style="display:none">
         <div style="font-size:12px;color:#555">Zalogowano: <span id="ekw-who"></span> <a href="#" id="ekw-logout">wyloguj</a></div>
-        <div style="margin:6px 0"><button id="ekw-load">Odśwież kolejkę</button> <button id="ekw-fill">Wpisz następną</button></div>
+        <div style="margin:6px 0"><button id="ekw-load">Odśwież kolejkę</button> <button id="ekw-fill">Następna niezsynchronizowana</button></div>
         <div id="ekw-queue" style="max-height:110px;overflow:auto;font-size:12px"></div>
-        <details style="margin-top:6px"><summary>Dodaj numery do bazy</summary>
-          <textarea id="ekw-add" rows="3" style="width:100%;box-sizing:border-box" placeholder="PO1P/00000142/1&#10;PO1P/00000520/5"></textarea>
-          <button id="ekw-addgo">Dodaj</button>
-        </details>
       </div>
     </div>`;
   document.body.appendChild(box);
@@ -146,30 +139,17 @@
     if (!getSession()) return;
     try {
       const rows = await api('GET', '/rest/v1/kw_ksiegi?select=numer&status=neq.kompletne&order=created_at.asc,numer.asc');
-      setQueue(rows.map((r) => r.numer)); renderQueue();
+      setQueue([...new Set(rows.map((r) => r.numer))]); renderQueue();
       if (!quiet) say('Kolejka wczytana z bazy.');
     } catch (e) { say('Błąd bazy: ' + e.message, false); showState(); }
   }
 
-  $('ekw-login').onclick = async () => {
-    try { await login($('ekw-email').value.trim(), $('ekw-pass').value); $('ekw-pass').value = ''; say('Zalogowano.'); showState(); refresh(true); }
-    catch (e) { say('Logowanie nieudane: ' + e.message, false); }
-  };
-  $('ekw-signup').onclick = async () => {
-    try {
-      const ok = await signup($('ekw-email').value.trim(), $('ekw-pass').value); $('ekw-pass').value = '';
-      if (ok) { say('Konto założone i zalogowano.'); showState(); refresh(true); } else say('Konto założone – potwierdź e-mail, potem zaloguj się.');
-    } catch (e) { say('Rejestracja nieudana: ' + e.message, false); }
+  $('ekw-pair').onclick = async () => {
+    try { await pair($('ekw-code').value.trim()); $('ekw-code').value = ''; say('Połączono z kontem.'); showState(); refresh(true); }
+    catch (e) { say('Parowanie nieudane: ' + e.message, false); }
   };
   $('ekw-logout').onclick = (e) => { e.preventDefault(); setSession(null); setQueue([]); showState(); say('Wylogowano.'); };
   $('ekw-load').onclick = () => refresh(false);
-  $('ekw-addgo').onclick = async () => {
-    const nums = $('ekw-add').value.split('\n').map((s) => s.trim().toUpperCase()).filter(Boolean);
-    const bad = nums.filter((n) => !/^[A-Z0-9]{4}\/\d{8}\/\d$/.test(n));
-    if (bad.length) { say('Zły format: ' + bad.join(', '), false); return; }
-    try { await api('POST', '/rest/v1/kw_ksiegi', { body: nums.map((numer) => ({ numer })), prefer: 'resolution=ignore-duplicates' }); say(`Dodano numery (duplikaty pominięte): ${nums.length}.`); $('ekw-add').value = ''; refresh(true); }
-    catch (e) { say('Błąd bazy: ' + e.message, false); }
-  };
   $('ekw-fill').onclick = () => {
     const next = getQueue()[0];
     if (!next) { say('Kolejka pusta – nic do uzupełnienia.'); return; }
@@ -190,9 +170,10 @@
   (async function captureAndSend() {
     const r = extract(document);
     if (!r) return;
-    if (!getSession()) { say('Widzę księgę, ale nie jesteś zalogowany.', false); return; }
+    if (!getSession()) { say('Widzę księgę, ale skrypt nie jest sparowany z kontem.', false); return; }
     try {
       const st = await api('POST', '/rest/v1/rpc/kw_zapisz', { body: { p_numer: r.numer, p_naglowek: r.naglowek || null, p_dzial: r.dzial || null, p_tekst: r.tekst || null } });
+      if (st === 'nieznana') { say(`Księgi ${r.numer} nie ma na Twojej liście – dodaj ją w aplikacji www.`, false); return; }
       say(`Zapisano do bazy: ${r.numer} – ${r.dzial || 'dane identyfikacyjne'} (${st})`);
       if (st === 'kompletne') setQueue(getQueue().filter((k) => k !== r.numer));
       renderQueue();

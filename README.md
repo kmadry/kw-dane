@@ -2,7 +2,7 @@
 
 Zapis danych własnych ksiąg wieczystych (EUKW) do prywatnej bazy Supabase, osobno dla każdego użytkownika.
 
-- `ekw-pobieracz.user.js` – skrypt Tampermonkey. Logujesz się w panelu e-mailem i hasłem (raz; sesja
+- `web/` – aplikacja Next.js (logowanie, organizacje/wspólne projekty, lista KW, kod parowania) + `web/public/ekw.user.js` – skrypt Tampermonkey (jeden dla wszystkich, parowany jednorazowym kodem).
   odnawia się sama). Skrypt pobiera z bazy księgi bez kompletnych danych, odświeża kolejkę przy
   każdym załadowaniu strony i co 3 minuty, a gdy sam przechodzisz przez księgę (wyszukanie → aktualna
   treść → Działy I-O, I-Sp, II, III, IV), wysyła widoczną treść do bazy. Nie wysyła własnych zapytań
@@ -15,3 +15,8 @@ Zapis danych własnych ksiąg wieczystych (EUKW) do prywatnej bazy Supabase, oso
 3. W Supabase → Authentication ustaw, czy rejestracja jest otwarta i czy wymaga potwierdzenia e-mail.
 
 Do repo nie commituj haseł ani kluczy `service_role`.
+
+## Architektura
+- Baza: Supabase (tabele `kw_organizations`, `kw_org_members`, `kw_ksiegi`, `kw_pairings`; RLS po członkostwie w organizacji).
+- Funkcja brzegowa `kw-pair` wymienia jednorazowy kod z aplikacji na sesję użytkownika dla skryptu.
+- Aplikacja www na Vercelu: katalog główny `web/`. Zmienne (opcjonalne, domyślnie wartości publiczne w kodzie): `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_KEY`.

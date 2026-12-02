@@ -1,0 +1,266 @@
+'use client';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { Session } from '@supabase/supabase-js';
+import { supabase } from '@/lib/supabase';
+
+const EKW_URL = 'https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/wyszukiwanieKW';
+const NUM_RE = /^[A-Z0-9]{4}\/\d{8}\/\d$/;
+const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+type Org = { id: string; name: string; role: string };
+type Kw = {
+  org_id: string; numer: string; etykieta: string | null; typ: string | null; wydzial: string | null;
+  polozenie: string | null; wlasciciel: string | null; dzialy: Record<string, string>; status: string;
+  pobrano_at: string | null; poprzednie: any;
+};
+
+const fmt = (iso: string | null) => (iso ? new Date(iso).toLocaleString('pl-PL') : '');
+const statusLabel = (s: string) =>
+  s === 'kompletne' ? <span className="ok">✅ zsynchronizowana</span>
+  : s === 'czesciowe' ? <span className="warn">🟡 częściowo</span>
+  : <span className="no">⬜ brak danych</span>;
+
+export default function Home() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => { setSession(data.session); setReady(true); });
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
+    return () => sub.subscription.unsubscribe();
+  }, []);
+
+  if (!ready) return <main>Ładowanie…</main>;
+  return <main><h1>KW-dane</h1>{session ? <Dashboard session={session} /> : <AuthForm />}</main>;
+}
+
+function AuthForm() {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function go(kind: 'login' | 'signup') {
+    setBusy(true); setMsg('');
+    const { data, error } = kind === 'login'
+      ? await supabase.auth.signInWithPassword({ email, password })
+      : await supabase.auth.signUp({ email, password });
+    setBusy(false);
+    if (error) setMsg(error.message);
+    else if (kind === 'signup' && !data.session) setMsg('Konto utworzone – potwierdź adres e-mail, a potem zaloguj się.');
+  }
+  return (
+    <div className="card" style={{ maxWidth: 380 }}>
+      <h2>Logowanie</h2>
+      <input type="email" placeholder="e-mail" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" />
+      <div style={{ height: 8 }} />
+      <input type="password" placeholder="hasło" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password"
+        onKeyDown={(e) => e.key === 'Enter' && go('login')} />
+      <div style={{ height: 8 }} />
+      <button disabled={busy} onClick={() => go('login')}>Zaloguj</button>
+      <button disabled={busy} className="sec" onClick={() => go('signup')}>Załóż konto</button>
+      {msg && <p className="no">{msg}</p>}
+    </div>
+  );
+}
+
+function Dashboard({ session }: { session: Session }) {
+  const uid = session.user.id;
+  const [orgs, setOrgs] = useState<Org[]>([]);
+  const [orgId, setOrgId] = useState<string>('');
+  const [kws, setKws] = useState<Kw[]>([]);
+  const [sel, setSel] = useState<Kw | null>(null);
+  const [msg, setMsg] = useState<{ t: string; ok: boolean } | null>(null);
+  const say = (t: string, ok = true) => setMsg({ t, ok });
+
+  const loadOrgs = useCallback(async () => {
+    const { data: mem } = await supabase.from('kw_org_members').select('org_id, role').eq('user_id', uid);
+    const ids = (mem || []).map((m: any) => m.org_id);
+    if (!ids.length) { setOrgs([]); return; }
+    const { data: o } = await supabase.from('kw_organizations').select('id, name').in('id', ids).order('created_at');
+    const list = (o || []).map((x: any) => ({ id: x.id, name: x.name, role: (mem || []).find((m: any) => m.org_id === x.id)?.role }));
+    setOrgs(list);
+    setOrgId((cur) => cur && list.some((l) => l.id === cur) ? cur : list[0]?.id || '');
+  }, [uid]);
+
+  const loadKws = useCallback(async () => {
+    if (!orgId) { setKws([]); return; }
+    const { data, error } = await supabase.from('kw_ksiegi').select('*').eq('org_id', orgId).order('created_at').order('numer');
+    if (error) say(error.message, false); else setKws(data as Kw[]);
+  }, [orgId]);
+
+  useEffect(() => { loadOrgs(); }, [loadOrgs]);
+  useEffect(() => { setSel(null); loadKws(); const t = setInterval(loadKws, 20000); return () => clearInterval(t); }, [loadKws]);
+
+  const org = useMemo(() => orgs.find((o) => o.id === orgId), [orgs, orgId]);
+  const counts = useMemo(() => ({
+    all: kws.length, ok: kws.filter((k) => k.status === 'kompletne').length,
+  }), [kws]);
+
+  return (
+    <>
+      <div className="card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+          <span>Zalogowano: <b>{session.user.email}</b></span>
+          <button className="sec" onClick={() => supabase.auth.signOut()}>Wyloguj</button>
+        </div>
+      </div>
+
+      <OrgPanel orgs={orgs} orgId={orgId} setOrgId={setOrgId} org={org} reload={loadOrgs} say={say} />
+      {msg && <p className={msg.ok ? 'ok' : 'no'}>{msg.t}</p>}
+
+      {org && (
+        <>
+          <div className="card">
+            <h2>Księgi wieczyste – {org.name}</h2>
+            <p className="muted">
+              Masz dostęp do tego wspólnego projektu jako {org.role === 'owner' ? 'właściciel' : 'członek'}.
+              Zsynchronizowane: {counts.ok} z {counts.all}.
+            </p>
+            <button onClick={async () => {
+              const { data, error } = await supabase.rpc('kw_oznacz_do_odswiezenia', { p_org: orgId });
+              if (error) say(error.message, false); else { say(`Oznaczono do ponownego pobrania: ${data}. Otwórz EKW – skrypt poprowadzi po kolejnych księgach.`); loadKws(); }
+            }}>Odśwież wszystkie</button>
+            <a href={EKW_URL} target="_blank" rel="noreferrer"><button className="sec">Otwórz EKW (pobierz niezsynchronizowane)</button></a>
+            <table style={{ marginTop: 10 }}>
+              <thead><tr><th>Numer KW</th><th>Właściciel</th><th>Położenie</th><th>Status</th><th>Synchronizacja</th></tr></thead>
+              <tbody>
+                {kws.map((k) => (
+                  <tr key={k.numer} className="row" onClick={() => setSel(k)}>
+                    <td>{k.numer}</td><td>{k.wlasciciel || ''}</td><td>{k.polozenie || ''}</td>
+                    <td>{statusLabel(k.status)}</td>
+                    <td>{k.pobrano_at ? fmt(k.pobrano_at) : <span className="no">brak danych</span>}</td>
+                  </tr>
+                ))}
+                {!kws.length && <tr><td colSpan={5} className="muted">Brak ksiąg – dodaj je poniżej.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+
+          {sel && <Detail kw={sel} close={() => setSel(null)} reload={loadKws} say={say} />}
+          <AddKw orgId={orgId} uid={uid} reload={loadKws} say={say} />
+        </>
+      )}
+
+      <Connect />
+    </>
+  );
+}
+
+function OrgPanel({ orgs, orgId, setOrgId, org, reload, say }: any) {
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  return (
+    <div className="card">
+      <h2>Projekt (organizacja)</h2>
+      <div className="row2">
+        <div>
+          {orgs.length > 0 && (
+            <select value={orgId} onChange={(e) => setOrgId(e.target.value)}>
+              {orgs.map((o: Org) => <option key={o.id} value={o.id}>{o.name} ({o.role === 'owner' ? 'właściciel' : 'członek'})</option>)}
+            </select>
+          )}
+          <div style={{ height: 8 }} />
+          <input placeholder="Nazwa nowego projektu" value={name} onChange={(e) => setName(e.target.value)} />
+          <button disabled={!name.trim()} onClick={async () => {
+            const { data, error } = await supabase.rpc('kw_create_org', { p_name: name });
+            if (error) say(error.message, false); else { setName(''); say('Projekt utworzony.'); await reload(); setOrgId(data); }
+          }}>Utwórz projekt</button>
+        </div>
+        {org?.role === 'owner' && (
+          <div>
+            <p className="muted" style={{ margin: '0 0 6px' }}>Udostępnij projekt (osoba musi mieć już konto):</p>
+            <input type="email" placeholder="e-mail osoby" value={email} onChange={(e) => setEmail(e.target.value)} />
+            <button disabled={!email.trim()} onClick={async () => {
+              const { error } = await supabase.rpc('kw_add_member', { p_org: orgId, p_email: email });
+              if (error) say(error.message === 'user_not_found' ? 'Nie ma konta z takim e-mailem – niech najpierw się zarejestruje.' : error.message, false);
+              else { setEmail(''); say('Dodano do projektu.'); }
+            }}>Dodaj do projektu</button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AddKw({ orgId, uid, reload, say }: any) {
+  const [text, setText] = useState('');
+  return (
+    <div className="card">
+      <h2>Dodaj księgi</h2>
+      <textarea placeholder={'Jedna w linii, np.\nPO1P/00000142/1'} value={text} onChange={(e) => setText(e.target.value)} />
+      <button disabled={!text.trim()} onClick={async () => {
+        const nums = [...new Set(text.split('\n').map((s) => s.trim().toUpperCase()).filter(Boolean))];
+        const bad = nums.filter((n) => !NUM_RE.test(n));
+        if (bad.length) return say('Zły format: ' + bad.join(', '), false);
+        const { error } = await supabase.from('kw_ksiegi').upsert(nums.map((numer) => ({ org_id: orgId, numer, added_by: uid })), { onConflict: 'org_id,numer', ignoreDuplicates: true });
+        if (error) say(error.message, false); else { setText(''); say(`Dodano: ${nums.length}.`); reload(); }
+      }}>Dodaj</button>
+    </div>
+  );
+}
+
+function Detail({ kw, close, reload, say }: { kw: Kw; close: () => void; reload: () => void; say: any }) {
+  const dz = Object.entries(kw.dzialy || {});
+  return (
+    <div className="card">
+      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+        <h2 style={{ margin: 0 }}>{kw.numer}</h2><button className="sec" onClick={close}>Zamknij</button>
+      </div>
+      <p className="muted">
+        {kw.typ || 'brak danych'} · {kw.wydzial || ''} · synchronizacja: {kw.pobrano_at ? fmt(kw.pobrano_at) : 'brak'}
+      </p>
+      {kw.poprzednie && <p className="warn">Czeka na ponowne pobranie (poprzednia synchronizacja: {fmt(kw.poprzednie.pobrano_at)}).</p>}
+      <button onClick={async () => {
+        const { error } = await supabase.rpc('kw_oznacz_do_odswiezenia', { p_org: kw.org_id, p_numery: [kw.numer] });
+        if (error) say(error.message, false); else { say('Oznaczono do ponownego pobrania.'); reload(); close(); }
+      }}>Odśwież tę księgę</button>
+      <button className="sec" onClick={async () => {
+        if (!confirm(`Usunąć ${kw.numer} z projektu?`)) return;
+        const { error } = await supabase.from('kw_ksiegi').delete().eq('org_id', kw.org_id).eq('numer', kw.numer);
+        if (error) say(error.message, false); else { reload(); close(); }
+      }}>Usuń</button>
+      {dz.map(([k, v]) => (<div key={k}><h2>{k}</h2><pre>{v}</pre></div>))}
+      {!dz.length && <p className="muted">Brak pobranych działów.</p>}
+    </div>
+  );
+}
+
+function Connect() {
+  const [code, setCode] = useState('');
+  const [left, setLeft] = useState(0);
+  const [msg, setMsg] = useState('');
+
+  useEffect(() => {
+    if (!left) return;
+    const t = setTimeout(() => setLeft((l) => l - 1), 1000);
+    return () => clearTimeout(t);
+  }, [left]);
+
+  async function gen() {
+    setMsg('');
+    const bytes = crypto.getRandomValues(new Uint8Array(8));
+    const c = Array.from(bytes, (b) => ALPHABET[b % ALPHABET.length]).join('');
+    const { error } = await supabase.from('kw_pairings').insert({ code: c });
+    if (error) return setMsg(error.message);
+    setCode(c); setLeft(600);
+  }
+
+  return (
+    <div className="card">
+      <h2>Połącz skrypt z EKW</h2>
+      <ol>
+        <li>Zainstaluj dodatek <a href="https://www.tampermonkey.net/" target="_blank" rel="noreferrer">Tampermonkey</a> w przeglądarce (tylko raz).</li>
+        <li>Kliknij <a href="/ekw.user.js"><b>instalację skryptu</b></a> i potwierdź w Tampermonkey (tylko raz; skrypt aktualizuje się sam).</li>
+        <li>Otwórz <a href={EKW_URL} target="_blank" rel="noreferrer">stronę EKW</a>. W panelu skryptu (prawy dolny róg) wpisz poniższy kod. Kod jest jednorazowy i ważny 10 minut.</li>
+        <li>Skrypt pokaże listę Twoich ksiąg do uzupełnienia. „Wpisz następną” wypełnia formularz, Ty klikasz „Wyszukaj Księgę”, „Przeglądanie aktualnej treści” i pięć zakładek działów. Dane zapisują się same.</li>
+      </ol>
+      <button onClick={gen}>Wygeneruj kod parowania</button>
+      {code && left > 0 && <div className="code">{code}</div>}
+      {code && left > 0 && <span className="muted">ważny jeszcze {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}</span>}
+      {code && left === 0 && <p className="muted">Kod wygasł – wygeneruj nowy.</p>}
+      {msg && <p className="no">{msg}</p>}
+      <p className="muted">Skrypt nie wysyła własnych zapytań do EKW – tylko zapisuje to, co sam przeglądasz. EKW ma ochronę przed automatami, więc przejście przez księgę jest ręczne.</p>
+    </div>
+  );
+}
