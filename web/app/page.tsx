@@ -1,7 +1,8 @@
 'use client';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase';
+import { buduj, cyfraKontrolna, grupySadow, MAX_ZAKRES, nazwaSadu, pad8 } from '@/lib/kw';
 
 const EKW_URL = 'https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/wyszukiwanieKW';
 const NUM_RE = /^[A-Z0-9]{4}\/\d{8}\/\d$/;
@@ -95,6 +96,11 @@ function Dashboard({ session }: { session: Session }) {
   useEffect(() => { setSel(null); loadKws(); const t = setInterval(loadKws, 20000); return () => clearInterval(t); }, [loadKws]);
 
   const org = useMemo(() => orgs.find((o) => o.id === orgId), [orgs, orgId]);
+  const grouped = useMemo(() => {
+    const m = new Map<string, Kw[]>();
+    for (const k of kws) { const c = k.numer.split('/')[0]; if (!m.has(c)) m.set(c, []); m.get(c)!.push(k); }
+    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([c, l]) => [c, l.sort((x, y) => x.numer.localeCompare(y.numer))] as [string, Kw[]]);
+  }, [kws]);
   const counts = useMemo(() => ({
     all: kws.length, ok: kws.filter((k) => k.status === 'kompletne').length,
   }), [kws]);
@@ -128,12 +134,17 @@ function Dashboard({ session }: { session: Session }) {
             <table style={{ marginTop: 10 }}>
               <thead><tr><th>Numer KW</th><th>Właściciel</th><th>Położenie</th><th>Status</th><th>Synchronizacja</th></tr></thead>
               <tbody>
-                {kws.map((k) => (
-                  <tr key={k.numer} className="row" onClick={() => setSel(k)}>
-                    <td>{k.numer}</td><td>{k.wlasciciel || ''}</td><td>{k.polozenie || ''}</td>
-                    <td>{statusLabel(k.status)}</td>
-                    <td>{k.pobrano_at ? fmt(k.pobrano_at) : <span className="no">brak danych</span>}</td>
-                  </tr>
+                {grouped.map(([kod, list]) => (
+                  <Fragment key={kod}>
+                    <tr><td colSpan={5} style={{ background: '#eef3f8', fontWeight: 600 }}>{kod} – {nazwaSadu(kod) || 'wydział'} ({list.length})</td></tr>
+                    {list.map((k) => (
+                      <tr key={k.numer} className="row" onClick={() => setSel(k)}>
+                        <td>{k.numer}</td><td>{k.wlasciciel || ''}</td><td>{k.polozenie || ''}</td>
+                        <td>{statusLabel(k.status)}</td>
+                        <td>{k.pobrano_at ? fmt(k.pobrano_at) : <span className="no">brak danych</span>}</td>
+                      </tr>
+                    ))}
+                  </Fragment>
                 ))}
                 {!kws.length && <tr><td colSpan={5} className="muted">Brak ksiąg – dodaj je poniżej.</td></tr>}
               </tbody>
@@ -190,18 +201,72 @@ function OrgPanel({ orgs, orgId, setOrgId, org, reload, say, canCreate }: any) {
 }
 
 function AddKw({ orgId, uid, reload, say }: any) {
+  const [filtr, setFiltr] = useState('');
+  const [kod, setKod] = useState('');
+  const [od, setOd] = useState('');
+  const [doo, setDoo] = useState('');
   const [text, setText] = useState('');
+  const grupy = useMemo(() => grupySadow(filtr), [filtr]);
+  const z = useMemo(() => (od ? buduj(kod, od, doo) : { numery: [] as string[], blad: '' }), [kod, od, doo]);
+
+  async function dodaj(nums: string[]) {
+    const { error } = await supabase.from('kw_ksiegi').upsert(
+      nums.map((numer) => ({ org_id: orgId, numer, added_by: uid })),
+      { onConflict: 'org_id,numer', ignoreDuplicates: true });
+    if (error) say(error.message, false); else { say(`Dodano: ${nums.length} (duplikaty pominięte).`); reload(); return true; }
+    return false;
+  }
+  const digits = (v: string) => v.replace(/\D/g, '').slice(0, 8);
+  const cyfra = kod && od ? cyfraKontrolna(kod, pad8(od)) : null;
+
   return (
     <div className="card">
       <h2>Dodaj księgi</h2>
-      <textarea placeholder={'Jedna w linii, np.\nPO1P/00000142/1'} value={text} onChange={(e) => setText(e.target.value)} />
-      <button disabled={!text.trim()} onClick={async () => {
-        const nums = [...new Set(text.split('\n').map((s) => s.trim().toUpperCase()).filter(Boolean))];
-        const bad = nums.filter((n) => !NUM_RE.test(n));
-        if (bad.length) return say('Zły format: ' + bad.join(', '), false);
-        const { error } = await supabase.from('kw_ksiegi').upsert(nums.map((numer) => ({ org_id: orgId, numer, added_by: uid })), { onConflict: 'org_id,numer', ignoreDuplicates: true });
-        if (error) say(error.message, false); else { setText(''); say(`Dodano: ${nums.length}.`); reload(); }
-      }}>Dodaj</button>
+      <div className="row2">
+        <div>
+          <label className="muted">Sąd (kod wydziału)</label>
+          <input placeholder="Szukaj: kod lub miasto, np. PO1P albo Poznań" value={filtr} onChange={(e) => setFiltr(e.target.value)} />
+          <select size={6} value={kod} onChange={(e) => setKod(e.target.value)} style={{ marginTop: 6 }}>
+            {grupy.map((g) => (
+              <optgroup key={g.prefix} label={`${g.prefix} – ${g.nazwa || 'okręg'}`}>
+                {g.sady.map(([c, n]) => <option key={c} value={c}>{c} – {n}</option>)}
+              </optgroup>
+            ))}
+          </select>
+          {!grupy.length && <p className="muted">Brak sądu pasującego do „{filtr}”.</p>}
+        </div>
+        <div>
+          <label className="muted">Numer księgi (uzupełniany zerami do 8 cyfr) – pojedynczy lub zakres</label>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <input inputMode="numeric" placeholder="od, np. 40000" value={od} onChange={(e) => setOd(digits(e.target.value))} onBlur={() => od && setOd(pad8(od))} />
+            <input inputMode="numeric" placeholder="do (opcjonalnie)" value={doo} onChange={(e) => setDoo(digits(e.target.value))} onBlur={() => doo && setDoo(pad8(doo))} />
+          </div>
+          <p className="muted" style={{ margin: '6px 0' }}>
+            {kod ? <>Wybrano: <b>{kod}</b> – {nazwaSadu(kod)}. </> : 'Wybierz sąd z listy. '}
+            Cyfra kontrolna jest wyliczana automatycznie{cyfra !== null ? <> (dla pierwszej: <b>{cyfra}</b>)</> : null}.
+          </p>
+          {z.blad && od && <p className="no">{z.blad}</p>}
+          {z.numery.length > 0 && (
+            <p className="muted">
+              Zostanie dodanych: <b>{z.numery.length}</b> · {z.numery[0]}{z.numery.length > 1 ? ` … ${z.numery[z.numery.length - 1]}` : ''}
+            </p>
+          )}
+          <button disabled={!z.numery.length} onClick={async () => { if (await dodaj(z.numery)) { setOd(''); setDoo(''); } }}>
+            Dodaj {z.numery.length > 1 ? `${z.numery.length} ksiąg` : 'księgę'}
+          </button>
+          <span className="muted"> (zakres do {MAX_ZAKRES} naraz)</span>
+        </div>
+      </div>
+      <details style={{ marginTop: 10 }}>
+        <summary>Wklej listę numerów</summary>
+        <textarea placeholder={'Jedna w linii, np.\nPO1P/00000142/1'} value={text} onChange={(e) => setText(e.target.value)} />
+        <button disabled={!text.trim()} onClick={async () => {
+          const nums = [...new Set<string>(text.split('\n').map((x) => x.trim().toUpperCase()).filter(Boolean))];
+          const bad = nums.filter((n) => !NUM_RE.test(n));
+          if (bad.length) return say('Zły format: ' + bad.join(', '), false);
+          if (await dodaj(nums)) setText('');
+        }}>Dodaj z listy</button>
+      </details>
     </div>
   );
 }

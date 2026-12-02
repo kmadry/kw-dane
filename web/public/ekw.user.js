@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.0.0
+// @version      5.1.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -89,14 +89,34 @@
     const r = await http('POST', '/functions/v1/kw-pair', { body: { code } });
     setSession({ access_token: r.access_token, refresh_token: r.refresh_token, expires_at: r.expires_at, email: r.email });
   }
+  // Sparowanie jest trwałe: sesja leży w pamięci Tampermonkey tej przeglądarki i odnawia się sama.
+  // Kasujemy ją tylko, gdy serwer jednoznacznie odrzuci token odświeżania (400/401/403);
+  // błędy sieci i 5xx NIE rozparowują skryptu. Blokada chroni przed równoległym odświeżaniem w kilku kartach.
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   async function accessToken() {
     let s = getSession();
     if (!s) throw new Error('Nie zalogowano');
-    if (s.expires_at - 60 < Date.now() / 1000) {
-      try { const r = await http('POST', '/auth/v1/token?grant_type=refresh_token', { body: { refresh_token: s.refresh_token } }); s = { ...keep(r), email: s.email }; setSession(s); }
-      catch (e) { setSession(null); throw new Error('Sesja wygasła – sparuj skrypt ponownie'); }
+    if (s.expires_at - 120 >= Date.now() / 1000) return s.access_token;
+
+    for (let i = 0; i < 20; i++) {
+      const lock = Number(GM_getValue('kw_refresh_lock', 0));
+      if (!lock || Date.now() - lock > 20000) break;           // nikt nie odświeża (lub blokada stara)
+      await sleep(500);                                         // inna karta odświeża – czekamy
+      s = getSession();
+      if (!s) throw new Error('Nie zalogowano');
+      if (s.expires_at - 120 >= Date.now() / 1000) return s.access_token;
     }
-    return s.access_token;
+    GM_setValue('kw_refresh_lock', Date.now());
+    try {
+      s = getSession();
+      if (s.expires_at - 120 >= Date.now() / 1000) return s.access_token;
+      const r = await http('POST', '/auth/v1/token?grant_type=refresh_token', { body: { refresh_token: s.refresh_token } });
+      s = { ...keep(r), email: s.email }; setSession(s);
+      return s.access_token;
+    } catch (e) {
+      if (e.status === 400 || e.status === 401 || e.status === 403) { setSession(null); throw new Error('Sesja została unieważniona – sparuj skrypt ponownie'); }
+      throw new Error('Nie udało się odświeżyć sesji (' + e.message + ') – spróbuję ponownie');
+    } finally { GM_setValue('kw_refresh_lock', 0); }
   }
   const api = async (method, path, opts = {}) => http(method, path, { ...opts, token: await accessToken() });
 
