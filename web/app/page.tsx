@@ -12,10 +12,11 @@ type Org = { id: string; name: string; role: string };
 type Kw = {
   org_id: string; numer: string; etykieta: string | null; typ: string | null; wydzial: string | null;
   data_zapisania: string | null; data_zamkniecia: string | null;
-  polozenie: string | null; wlasciciel: string | null; dzialy: Record<string, string>; status: string;
+  polozenie: string | null; wlasciciel: string | null; dzialy?: Record<string, string>; status: string;
   pobrano_at: string | null; poprzednie: any;
 };
 
+const PAGE = 50;
 const fmt = (iso: string | null) => (iso ? new Date(iso).toLocaleString('pl-PL') : '');
 const statusLabel = (s: string) =>
   s === 'kompletne' ? <span className="ok">✅ zsynchronizowana</span>
@@ -86,15 +87,34 @@ function Dashboard({ session }: { session: Session }) {
     setOrgId((cur) => cur && list.some((l) => l.id === cur) ? cur : list[0]?.id || '');
   }, [uid]);
 
+  const [q, setQ] = useState('');
+  const [qd, setQd] = useState('');
+  const [page, setPage] = useState(0);
+  const [total, setTotal] = useState(0);
+  const [okN, setOk] = useState(0);
   const loadKws = useCallback(async () => {
-    if (!orgId) { setKws([]); return; }
-    const { data, error } = await supabase.from('kw_ksiegi').select('*').eq('org_id', orgId).order('created_at').order('numer');
-    if (error) say(error.message, false); else setKws(data as Kw[]);
-  }, [orgId]);
+    if (!orgId) { setKws([]); setTotal(0); setOk(0); return; }
+    const t = qd.replace(/[,()%*\\]/g, ' ').trim();
+    let qy = supabase.from('kw_ksiegi')
+      .select('org_id,numer,etykieta,typ,wydzial,data_zapisania,data_zamkniecia,polozenie,wlasciciel,status,pobrano_at,poprzednie', { count: 'exact' })
+      .eq('org_id', orgId);
+    if (t) qy = qy.or(`numer.ilike.%${t}%,wlasciciel.ilike.%${t}%,polozenie.ilike.%${t}%,wydzial.ilike.%${t}%`);
+    const { data, error, count } = await qy.order('numer').range(page * PAGE, page * PAGE + PAGE - 1);
+    if (error) say(error.message, false); else { setKws(data as unknown as Kw[]); setTotal(count || 0); }
+    const r = await supabase.from('kw_ksiegi').select('numer', { count: 'exact', head: true }).eq('org_id', orgId).eq('status', 'kompletne');
+    setOk(r.count || 0);
+  }, [orgId, page, qd]);
+
+  async function otworz(k: Kw) {
+    const { data, error } = await supabase.from('kw_ksiegi').select('*').eq('org_id', k.org_id).eq('numer', k.numer).single();
+    if (error) say(error.message, false); else setSel(data as Kw);
+  }
 
   useEffect(() => { loadOrgs(); }, [loadOrgs]);
   useEffect(() => { supabase.rpc('kw_my_access').then(({ data }) => data && setAccess(data)); }, [uid]);
-  useEffect(() => { setSel(null); loadKws(); const t = setInterval(loadKws, 20000); return () => clearInterval(t); }, [loadKws]);
+  useEffect(() => { const t = setTimeout(() => { setQd(q); setPage(0); }, 300); return () => clearTimeout(t); }, [q]);
+  useEffect(() => { setPage(0); setQ(''); setQd(''); setSel(null); }, [orgId]);
+  useEffect(() => { loadKws(); const t = setInterval(loadKws, 20000); return () => clearInterval(t); }, [loadKws]);
 
   const org = useMemo(() => orgs.find((o) => o.id === orgId), [orgs, orgId]);
   const grouped = useMemo(() => {
@@ -102,9 +122,7 @@ function Dashboard({ session }: { session: Session }) {
     for (const k of kws) { const c = k.numer.split('/')[0]; if (!m.has(c)) m.set(c, []); m.get(c)!.push(k); }
     return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([c, l]) => [c, l.sort((x, y) => x.numer.localeCompare(y.numer))] as [string, Kw[]]);
   }, [kws]);
-  const counts = useMemo(() => ({
-    all: kws.length, ok: kws.filter((k) => k.status === 'kompletne').length,
-  }), [kws]);
+  const pages = Math.max(1, Math.ceil(total / PAGE));
 
   return (
     <>
@@ -125,13 +143,14 @@ function Dashboard({ session }: { session: Session }) {
             <h2>Księgi wieczyste – {org.name}</h2>
             <p className="muted">
               Masz dostęp do tego wspólnego projektu jako {org.role === 'owner' ? 'właściciel' : 'członek'}.
-              Zsynchronizowane: {counts.ok} z {counts.all}.
+              Zsynchronizowane: {okN.toLocaleString('pl-PL')} z {(qd ? '…' : total.toLocaleString('pl-PL'))}{qd ? ` (wyników dla filtra: ${total.toLocaleString('pl-PL')})` : ''}.
             </p>
             <button onClick={async () => {
               const { data, error } = await supabase.rpc('kw_oznacz_do_odswiezenia', { p_org: orgId });
               if (error) say(error.message, false); else { say(`Oznaczono do ponownego pobrania: ${data}. Otwórz EKW – skrypt poprowadzi po kolejnych księgach.`); loadKws(); }
             }}>Odśwież wszystkie</button>
             <a href={EKW_URL} target="_blank" rel="noreferrer"><button className="sec">Otwórz EKW (pobierz niezsynchronizowane)</button></a>
+            <input style={{ marginTop: 10 }} placeholder="Szukaj: numer, właściciel, położenie, wydział…" value={q} onChange={(e) => setQ(e.target.value)} />
             <table style={{ marginTop: 10 }}>
               <thead><tr><th>Numer KW</th><th>Właściciel</th><th>Położenie</th><th>Status</th><th>Synchronizacja</th></tr></thead>
               <tbody>
@@ -139,7 +158,7 @@ function Dashboard({ session }: { session: Session }) {
                   <Fragment key={kod}>
                     <tr><td colSpan={5} style={{ background: '#eef3f8', fontWeight: 600 }}>{kod} – {nazwaSadu(kod) || 'wydział'} ({list.length})</td></tr>
                     {list.map((k) => (
-                      <tr key={k.numer} className="row" onClick={() => setSel(k)}>
+                      <tr key={k.numer} className="row" onClick={() => otworz(k)}>
                         <td>{k.numer}</td><td>{k.wlasciciel || ''}</td><td>{k.polozenie || ''}</td>
                         <td>{statusLabel(k.status)}</td>
                         <td>{k.pobrano_at ? fmt(k.pobrano_at) : <span className="no">brak danych</span>}</td>
@@ -147,9 +166,16 @@ function Dashboard({ session }: { session: Session }) {
                     ))}
                   </Fragment>
                 ))}
-                {!kws.length && <tr><td colSpan={5} className="muted">Brak ksiąg – dodaj je poniżej.</td></tr>}
+                {!kws.length && <tr><td colSpan={5} className="muted">{qd ? 'Brak wyników.' : 'Brak ksiąg – dodaj je poniżej.'}</td></tr>}
               </tbody>
             </table>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>
+              <button className="sec" disabled={page === 0} onClick={() => setPage(0)}>«</button>
+              <button className="sec" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>‹ Poprzednia</button>
+              <span className="muted">Strona {page + 1} z {pages} · {total ? `${page * PAGE + 1}–${Math.min(total, page * PAGE + PAGE)}` : '0'} z {total.toLocaleString('pl-PL')}</span>
+              <button className="sec" disabled={page + 1 >= pages} onClick={() => setPage((p) => p + 1)}>Następna ›</button>
+              <button className="sec" disabled={page + 1 >= pages} onClick={() => setPage(pages - 1)}>»</button>
+            </div>
           </div>
 
           {sel && <Detail kw={sel} close={() => setSel(null)} reload={loadKws} say={say} />}
