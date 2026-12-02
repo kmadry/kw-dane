@@ -202,11 +202,15 @@ function OrgPanel({ orgs, orgId, setOrgId, org, reload, say, canCreate }: any) {
 
 function AddKw({ orgId, uid, reload, say }: any) {
   const [filtr, setFiltr] = useState('');
-  const [kod, setKod] = useState('');
+  const [kodSel, setKod] = useState('');
   const [od, setOd] = useState('');
   const [doo, setDoo] = useState('');
   const [text, setText] = useState('');
   const grupy = useMemo(() => grupySadow(filtr), [filtr]);
+  const wszystkie = grupy.flatMap((g) => g.sady);
+  const dokladny = wszystkie.find((x) => x[0] === filtr.trim().toUpperCase());
+  // wybór ręczny, a gdy go brak: dokładny kod z pola szukania lub jedyny wynik filtra
+  const kod = kodSel && wszystkie.some((x) => x[0] === kodSel) ? kodSel : dokladny ? dokladny[0] : wszystkie.length === 1 ? wszystkie[0][0] : '';
   const z = useMemo(() => (od ? buduj(kod, od, doo) : { numery: [] as string[], blad: '' }), [kod, od, doo]);
 
   async function dodaj(nums: string[]) {
