@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.4.1
+// @version      5.5.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -188,11 +188,23 @@
   if (getSession()) refresh(true);
   setInterval(() => refresh(true), 3 * 60 * 1000);
 
+  const clickLater = (el) => setTimeout(() => el.click(), 300);
+  const DZ_ORDER = ['Dział I-O', 'Dział I-Sp', 'Dział II', 'Dział III', 'Dział IV'];
+  // następna dostępna zakładka działu po bieżącym (pomija brakujące); null = to był ostatni
+  const nextDzial = (cur) => {
+    const ctrls = [...document.querySelectorAll('input[type=submit],input[type=button],button')];
+    for (let i = DZ_ORDER.indexOf(cur) + 1; i < DZ_ORDER.length; i++) {
+      const b = ctrls.find((e) => (e.value || e.textContent || '').trim() === DZ_ORDER[i]);
+      if (b && !b.disabled) return b;
+    }
+    return null;
+  };
+
   // Po wejściu na stronę księgi (z przyciskami) klika sam „Przeglądanie aktualnej treści KW” – dopiero po zapisie nagłówka, żeby nawigacja nie przerwała requestu.
   const autoOpenCurrent = () => {
     const btn = document.querySelector('#przyciskWydrukZwykly');
     if (!btn || btn.disabled) return;
-    setTimeout(() => btn.click(), 300);
+    clickLater(btn);
   };
 
   // Strona „Księga o numerze: XXXX / 00000000 / X nie została odnaleziona.” – zapisujemy status w bazie, żeby nie wracać do tej księgi.
@@ -209,7 +221,7 @@
     } catch (e) { say('Błąd zapisu: ' + e.message, false); }
     // po zapisie (udanym lub nie) wracamy do kryteriów, żeby można było wpisać kolejną księgę
     const back = document.querySelector('#powrotDoKryterii');
-    if (back && !back.disabled) setTimeout(() => back.click(), 300);
+    if (back && !back.disabled) clickLater(back);
     return true;
   }
 
@@ -217,8 +229,29 @@
     if (await notFoundCheck()) return;
     const r = extract(document);
     if (!r) return;
-    if (r.naglowek) { try { await save(r); } finally { autoOpenCurrent(); } return; }
-    await save(r);
+    const flow = (() => { try { return JSON.parse(GM_getValue('kw_flow_done', 'null')); } catch { return null; } })();
+    if (r.naglowek) {
+      try { await save(r); }
+      finally {
+        if (flow && flow.numer === r.numer && Date.now() - flow.t < 3 * 60 * 1000) {   // właśnie obeszliśmy wszystkie działy -> wracamy do kryteriów
+          GM_setValue('kw_flow_done', 'null');
+          const back = document.querySelector('#powrotDoKryterii');
+          if (back) clickLater(back);
+        } else autoOpenCurrent();
+      }
+      return;
+    }
+    // strona działu: zapis, potem następna zakładka; po ostatniej „Powrót”
+    try { await save(r); }
+    finally {
+      const nx = nextDzial(r.dzial);
+      if (nx) clickLater(nx);
+      else {
+        GM_setValue('kw_flow_done', JSON.stringify({ numer: r.numer, t: Date.now() }));
+        const back = document.querySelector('input[name=Wykaz]');
+        if (back) clickLater(back);
+      }
+    }
   })();
 
   async function save(r) {
