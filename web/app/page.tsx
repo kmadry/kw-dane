@@ -230,13 +230,22 @@ function AddKw({ orgId, uid, reload, say }: any) {
         <div>
           <label className="muted">Sąd (kod wydziału)</label>
           <input placeholder="Szukaj: kod lub miasto, np. PO1P albo Poznań" value={filtr} onChange={(e) => setFiltr(e.target.value)} />
-          <select size={6} value={kod} onChange={(e) => setKod(e.target.value)} style={{ marginTop: 6 }}>
+          <div style={{ marginTop: 6, maxHeight: 220, overflowY: 'auto', border: '1px solid #cfd8e3', borderRadius: 6, background: '#fff' }}>
             {grupy.map((g) => (
-              <optgroup key={g.prefix} label={`${g.prefix} – ${g.nazwa || 'okręg'}`}>
-                {g.sady.map(([c, n]) => <option key={c} value={c}>{c} – {n}</option>)}
-              </optgroup>
+              <div key={g.prefix}>
+                <div style={{ position: 'sticky', top: 0, background: '#eef3f8', fontWeight: 600, fontSize: 12, padding: '3px 8px' }}>{g.prefix} – {g.nazwa || 'okręg'}</div>
+                {g.sady.map(([c, n]) => {
+                  const on = c === kod;
+                  return (
+                    <div key={c} role="option" aria-selected={on} onClick={() => setKod(c)}
+                      style={{ padding: '4px 8px', cursor: 'pointer', background: on ? '#1f6feb' : 'transparent', color: on ? '#fff' : 'inherit', fontWeight: on ? 600 : 400 }}>
+                      {on ? '✓ ' : ''}{c} – {n}
+                    </div>
+                  );
+                })}
+              </div>
             ))}
-          </select>
+          </div>
           {!grupy.length && <p className="muted">Brak sądu pasującego do „{filtr}”.</p>}
         </div>
         <div>
