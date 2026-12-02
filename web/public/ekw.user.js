@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.3.1
+// @version      5.4.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -159,7 +159,7 @@
   async function refresh(quiet) {
     if (!getSession()) return;
     try {
-      const rows = await api('GET', '/rest/v1/kw_ksiegi?select=numer&status=neq.kompletne&order=created_at.asc,numer.asc');
+      const rows = await api('GET', '/rest/v1/kw_ksiegi?select=numer&status=not.in.(kompletne,nie_znaleziona)&order=created_at.asc,numer.asc');
       setQueue([...new Set(rows.map((r) => r.numer))]); renderQueue();
       if (!quiet) say('Kolejka wczytana z bazy.');
     } catch (e) { say('Błąd bazy: ' + e.message, false); showState(); }
@@ -195,7 +195,23 @@
     setTimeout(() => btn.click(), 300);
   };
 
+  // Strona „Księga o numerze: XXXX / 00000000 / X nie została odnaleziona.” – zapisujemy status w bazie, żeby nie wracać do tej księgi.
+  async function notFoundCheck() {
+    const m = (document.body.innerText || '').match(/Księga o numerze:\s*([A-Z0-9]{4})\s*\/\s*(\d{8})\s*\/\s*(\d)\s+nie została odnaleziona/i);
+    if (!m) return false;
+    const numer = `${m[1]}/${m[2]}/${m[3]}`.toUpperCase();
+    if (!getSession()) { say(`${numer} – nie odnaleziona w EKW, ale skrypt nie jest sparowany z kontem.`, false); return true; }
+    try {
+      const st = await api('POST', '/rest/v1/rpc/kw_oznacz_nieznaleziona', { body: { p_numer: numer } });
+      if (st === 'nieznana') { say(`Księgi ${numer} nie ma na Twojej liście – dodaj ją w aplikacji www.`, false); return true; }
+      say(`Zapisano do bazy: ${numer} – nie została odnaleziona w EKW`);
+      setQueue(getQueue().filter((k) => k !== numer)); renderQueue();
+    } catch (e) { say('Błąd zapisu: ' + e.message, false); }
+    return true;
+  }
+
   (async function captureAndSend() {
+    if (await notFoundCheck()) return;
     const r = extract(document);
     if (!r) return;
     if (r.naglowek) { try { await save(r); } finally { autoOpenCurrent(); } return; }

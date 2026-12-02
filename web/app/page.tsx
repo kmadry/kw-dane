@@ -20,6 +20,7 @@ const PAGE = 50;
 const fmt = (iso: string | null) => (iso ? new Date(iso).toLocaleString('pl-PL') : '');
 const statusLabel = (s: string) =>
   s === 'kompletne' ? <span className="ok">✅ zsynchronizowana</span>
+  : s === 'nie_znaleziona' ? <span className="no">🚫 nie odnaleziona w EKW</span>
   : s === 'czesciowe' ? <span className="warn">🟡 częściowo</span>
   : <span className="no">⬜ brak danych</span>;
 
