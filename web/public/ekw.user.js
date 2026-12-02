@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.9.0
+// @version      5.10.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -166,8 +166,26 @@
       log.push({ t: now, type, d: String(d) + extra, n: st.n || 0 });
       GM_setValue(LOGKEY, JSON.stringify(log.slice(-1000)));
       renderLog();
+      if (['blokada', 'captcha', 'stop', 'limit'].includes(type)) flushLog();
     } catch {}
   };
+  // Wysyłka dziennika do bazy (kw_log): partiami, bez duplikatów; błędy ignorujemy – dziennik lokalny zostaje.
+  let flushing = false;
+  async function flushLog() {
+    if (flushing || !getSession()) return;
+    flushing = true;
+    try {
+      const synced = Number(GM_getValue('kw_log_synced', 0));
+      const batch = getLog().filter((e) => e.t > synced).slice(0, 200);
+      if (!batch.length) return;
+      const ver = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || null;
+      await api('POST', '/rest/v1/kw_log?on_conflict=user_id,t,type,detail', {
+        prefer: 'resolution=ignore-duplicates,return=minimal',
+        body: batch.map((e) => ({ t: new Date(e.t).toISOString(), type: e.type, detail: e.d, n: e.n, ver })),
+      });
+      GM_setValue('kw_log_synced', batch[batch.length - 1].t);
+    } catch {} finally { flushing = false; }
+  }
   const fmtT = (t) => new Date(t).toLocaleString('pl-PL', { hour12: false });
   const renderLog = () => {
     const el = box.querySelector('#ekw-log'); if (!el || el.style.display === 'none') return;
@@ -301,6 +319,8 @@
   if (getSession()) refresh(true);
   autoNext();
   setInterval(() => refresh(true), 3 * 60 * 1000);
+  setInterval(flushLog, 60 * 1000);
+  flushLog();
 
   // Losowe opóźnienie imitujące człowieka: ~0,8–2,6 s (rozkład zbliżony do dzwonowego), czasem dłuższa „chwila zastanowienia”.
   const humanDelay = () => {

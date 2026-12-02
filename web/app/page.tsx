@@ -184,6 +184,7 @@ function Dashboard({ session }: { session: Session }) {
         </>
       )}
 
+      <LogPanel />
       <Connect />
     </>
   );
@@ -382,6 +383,50 @@ function Detail({ kw, close, reload, say }: { kw: Kw; close: () => void; reload:
         {dz.map((k) => (<div key={k}><h3 className="ekw-dz">{k}</h3><EkwTable v={d[k]} /></div>))}
         {!dz.length && <p className="muted">Brak pobranych działów – otwórz księgę w EKW z włączonym skryptem albo użyj „Odśwież”.</p>}
         {dz.some((k) => !parseRows(d[k])) && <p className="muted">Część działów pobrano starszą wersją skryptu (sam tekst) – „Odśwież” pobierze je w pełnym układzie.</p>}
+      </div>
+    </div>
+  );
+}
+
+type LogRow = { id: number; t: string; type: string; detail: string; n: number; ver: string | null };
+const LOG_ALERT = ['blokada', 'captcha', 'stop', 'limit', 'blad'];
+function LogPanel() {
+  const [rows, setRows] = useState<LogRow[]>([]);
+  const [onlyAlerts, setOnlyAlerts] = useState(false);
+  const [err, setErr] = useState('');
+  const load = useCallback(async () => {
+    let q = supabase.from('kw_log').select('id,t,type,detail,n,ver').order('t', { ascending: false }).limit(200);
+    if (onlyAlerts) q = q.in('type', LOG_ALERT);
+    const { data, error } = await q;
+    if (error) setErr(error.message); else { setErr(''); setRows((data as LogRow[]) || []); }
+  }, [onlyAlerts]);
+  useEffect(() => { load(); }, [load]);
+  const today = new Date().toDateString();
+  const blocks = rows.filter((r) => (r.type === 'blokada' || r.type === 'captcha') && new Date(r.t).toDateString() === today).length;
+  const lastBlock = rows.find((r) => r.type === 'blokada' || r.type === 'captcha');
+  const maxN = rows.reduce((m, r) => (new Date(r.t).toDateString() === today ? Math.max(m, r.n) : m), 0);
+  return (
+    <div className="card">
+      <h2>Dziennik skryptu EKW</h2>
+      <p className="muted">Ruchy automatu i blokady wysyłane ze skryptu (co minutę, a przy blokadzie od razu). Wpisy „blokada/captcha” zawierają tempo, przy którym wystąpiły.</p>
+      <p>Dziś: <b>{maxN}</b> ksiąg rozpoczętych, <b className={blocks ? 'no' : 'ok'}>{blocks}</b> blokad/captcha.
+        {lastBlock && <> Ostatnia: {fmt(lastBlock.t)} – {lastBlock.detail}</>}</p>
+      <label style={{ fontSize: 13 }}><input type="checkbox" checked={onlyAlerts} onChange={(e) => setOnlyAlerts(e.target.checked)} /> tylko blokady, limity, stopy i błędy</label>{' '}
+      <button className="sec" onClick={load}>Odśwież</button>
+      {err && <p className="no">{err}</p>}
+      <div style={{ maxHeight: 320, overflow: 'auto', marginTop: 8 }}>
+        <table>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.id}>
+                <td style={{ whiteSpace: 'nowrap' }}>{fmt(r.t)}</td>
+                <td className={LOG_ALERT.includes(r.type) ? 'no' : ''}>{r.type}</td>
+                <td>{r.detail}</td>
+              </tr>
+            ))}
+            {!rows.length && <tr><td className="muted">Brak wpisów.</td></tr>}
+          </tbody>
+        </table>
       </div>
     </div>
   );
