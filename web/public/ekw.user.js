@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.2.0
+// @version      5.3.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -188,9 +188,21 @@
   if (getSession()) refresh(true);
   setInterval(() => refresh(true), 3 * 60 * 1000);
 
+  // Po wejściu na stronę księgi (z przyciskami) klika sam „Przeglądanie aktualnej treści KW” – dopiero po zapisie nagłówka, żeby nawigacja nie przerwała requestu.
+  const autoOpenCurrent = () => {
+    const btn = document.querySelector('#przyciskWydrukZwykly');
+    if (!btn || btn.disabled) return;
+    setTimeout(() => btn.click(), 300);
+  };
+
   (async function captureAndSend() {
     const r = extract(document);
     if (!r) return;
+    if (r.naglowek) { try { await save(r); } finally { autoOpenCurrent(); } return; }
+    await save(r);
+  })();
+
+  async function save(r) {
     if (!getSession()) { say('Widzę księgę, ale skrypt nie jest sparowany z kontem.', false); return; }
     try {
       const st = await api('POST', '/rest/v1/rpc/kw_zapisz', { body: { p_numer: r.numer, p_naglowek: r.naglowek || null, p_dzial: r.dzial || null, p_tekst: r.tekst || null } });
@@ -199,5 +211,5 @@
       if (st === 'kompletne') setQueue(getQueue().filter((k) => k !== r.numer));
       renderQueue();
     } catch (e) { say('Błąd zapisu: ' + e.message, false); }
-  })();
+  }
 })();
