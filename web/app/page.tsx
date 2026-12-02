@@ -164,7 +164,7 @@ function OrgPanel({ orgs, orgId, setOrgId, org, reload, say }: any) {
           <input placeholder="Nazwa nowego projektu" value={name} onChange={(e) => setName(e.target.value)} />
           <button disabled={!name.trim()} onClick={async () => {
             const { data, error } = await supabase.rpc('kw_create_org', { p_name: name });
-            if (error) say(error.message, false); else { setName(''); say('Projekt utworzony.'); await reload(); setOrgId(data); }
+            if (error) say(error.message.includes('not_allowed') ? 'Tworzenie projektów jest ograniczone do zaproszonych kont. Poproś właściciela, żeby dodał Cię do swojego projektu.' : error.message, false); else { setName(''); say('Projekt utworzony.'); await reload(); setOrgId(data); }
           }}>Utwórz projekt</button>
         </div>
         {org?.role === 'owner' && (

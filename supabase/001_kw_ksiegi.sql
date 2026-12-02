@@ -50,3 +50,6 @@ begin
 end $$;
 revoke all on function public.kw_zapisz(text, jsonb, text, text) from public, anon;
 grant execute on function public.kw_zapisz(text, jsonb, text, text) to authenticated;
+
+-- (migracje 002+ zostały zastosowane bezpośrednio: organizacje, kody parowania, lista dozwolonych e-maili
+--  kw_allowed_emails ograniczająca kw_create_org; zob. historia migracji w projekcie Supabase)
