@@ -219,7 +219,13 @@
   autoNext();
   setInterval(() => refresh(true), 3 * 60 * 1000);
 
-  const clickLater = (el) => { if (autoOn()) setTimeout(() => el.click(), 300); };
+  // Losowe opóźnienie imitujące człowieka: ~0,8–2,6 s (rozkład zbliżony do dzwonowego), czasem dłuższa „chwila zastanowienia”.
+  const humanDelay = () => {
+    let ms = 800 + (Math.random() + Math.random()) * 900;
+    if (Math.random() < 0.12) ms += 1500 + Math.random() * 3000;
+    return Math.round(ms);
+  };
+  const clickLater = (el) => { if (autoOn()) setTimeout(() => el.click(), humanDelay()); };
   const DZ_ORDER = ['Dział I-O', 'Dział I-Sp', 'Dział II', 'Dział III', 'Dział IV'];
   // następna dostępna zakładka działu po bieżącym (pomija brakujące); null = to był ostatni
   const nextDzial = (cur) => {
