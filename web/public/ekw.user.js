@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.10.0
+// @version      5.11.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -144,6 +144,7 @@
         <div style="margin-top:6px"><button id="ekw-logbtn">Dziennik</button> <button id="ekw-logdl">Pobierz CSV</button> <button id="ekw-logclr">Wyczyść</button></div>
         <div id="ekw-log" style="display:none;max-height:150px;overflow:auto;font:11px monospace;white-space:pre-wrap;border-top:1px solid #ccc;margin-top:4px"></div>
       </div>
+      <div style="margin-top:6px;border-top:1px solid #ccc;padding-top:6px"><button id="ekw-clear">Wyczyść dane przeglądarki</button></div>
     </div>`;
   document.body.appendChild(box);
   const $ = (id) => box.querySelector('#' + id);
@@ -205,6 +206,31 @@
     a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }));
     a.download = `ekw-dziennik-${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(a); a.click(); a.remove();
+  };
+
+  // Czyści dane strony EKW (localStorage, sessionStorage, ciasteczka, IndexedDB, cache, service workery, OPFS) i przeładowuje kartę.
+  // Pamięć skryptu (GM_*: sparowanie, kolejka, dziennik) pozostaje nietknięta.
+  async function clearBrowserData() {
+    localStorage.clear(); sessionStorage.clear();
+    document.cookie.split(';').forEach(c => {
+      const n = c.split('=')[0].trim();
+      ['', location.hostname, '.' + location.hostname].forEach(d =>
+        document.cookie = `${n}=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/${d ? ';domain=' + d : ''}`);
+    });
+    try { (await cookieStore.getAll()).forEach(c => cookieStore.delete({ name: c.name, path: c.path, domain: c.domain })); } catch {}
+    try { (await indexedDB.databases()).forEach(db => indexedDB.deleteDatabase(db.name)); } catch {}
+    try { (await caches.keys()).forEach(k => caches.delete(k)); } catch {}
+    try { (await navigator.serviceWorker.getRegistrations()).forEach(r => r.unregister()); } catch {}
+    try {
+      const root = await navigator.storage.getDirectory();
+      for await (const name of root.keys()) await root.removeEntry(name, { recursive: true });
+    } catch {}
+    location.reload();
+  }
+  $('ekw-clear').onclick = () => {
+    if (!window.confirm('Wyczyścić dane przeglądarki dla tej strony (ciasteczka, storage, cache) i przeładować kartę?')) return;
+    logEv('czyszczenie', 'dane przeglądarki wyczyszczone ręcznie');
+    clearBrowserData();
   };
 
   function showState() {
