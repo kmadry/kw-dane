@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.1.0
+// @version      5.2.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -28,14 +28,15 @@
     const w2 = v('kodEci'), nr2 = v('numerKw'), c2 = v('cyfraKontrolna');
     return w2 && nr2 && c2 ? `${w2}/${nr2}/${c2}` : null;
   }
+  // Struktura tabeli działu: wiersze -> komórki (sam tekst, bez HTML), żeby panel odtworzył układ jak w EKW.
   function tableText(doc) {
     const rows = [];
     doc.querySelectorAll('tr').forEach((tr) => {
       if (tr.querySelector('table')) return;
-      const cells = [...tr.children].map((c) => c.textContent.replace(/\s+/g, ' ').trim()).filter(Boolean);
-      if (cells.length) rows.push(cells.join(' | '));
+      const cells = [...tr.children].map((c) => (c.innerText || c.textContent || '').replace(/[ \t\u00a0]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim());
+      if (cells.some(Boolean)) rows.push(cells);
     });
-    return rows.join('\n');
+    return JSON.stringify({ v: 2, rows });
   }
   function headerFields(doc) {
     const lines = doc.body.innerText.split('\n').map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);

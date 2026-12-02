@@ -11,6 +11,7 @@ const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 type Org = { id: string; name: string; role: string };
 type Kw = {
   org_id: string; numer: string; etykieta: string | null; typ: string | null; wydzial: string | null;
+  data_zapisania: string | null; data_zamkniecia: string | null;
   polozenie: string | null; wlasciciel: string | null; dzialy: Record<string, string>; status: string;
   pobrano_at: string | null; poprzednie: any;
 };
@@ -287,28 +288,74 @@ function AddKw({ orgId, uid, reload, say }: any) {
   );
 }
 
-function Detail({ kw, close, reload, say }: { kw: Kw; close: () => void; reload: () => void; say: any }) {
-  const dz = Object.entries(kw.dzialy || {});
+const DZIALY = ['Dział I-O', 'Dział I-Sp', 'Dział II', 'Dział III', 'Dział IV'];
+function parseRows(v: string): string[][] | null {
+  try { const j = JSON.parse(v); if (j && j.v === 2 && Array.isArray(j.rows)) return j.rows; } catch { /* stary format: zwykły tekst */ }
+  return null;
+}
+function EkwTable({ v }: { v: string }) {
+  const rows = parseRows(v);
+  if (!rows) return <pre>{v}</pre>;
+  const cols = Math.max(1, ...rows.map((r) => r.length));
   return (
-    <div className="card">
-      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-        <h2 style={{ margin: 0 }}>{kw.numer}</h2><button className="sec" onClick={close}>Zamknij</button>
+    <table className="ekw">
+      <tbody>
+        {rows.map((r, i) => {
+          const filled = r.filter(Boolean);
+          if (filled.length === 1) return <tr key={i}><td colSpan={cols} className="ekw-h">{filled[0]}</td></tr>;
+          return (
+            <tr key={i}>
+              {r.map((c, j) => <td key={j} colSpan={j === r.length - 1 ? cols - j : 1} style={{ whiteSpace: 'pre-wrap' }}>{c}</td>)}
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+function Detail({ kw, close, reload, say }: { kw: Kw; close: () => void; reload: () => void; say: any }) {
+  const d = (kw.dzialy || {}) as Record<string, string>;
+  const dz = [...DZIALY.filter((k) => d[k]), ...Object.keys(d).filter((k) => !DZIALY.includes(k))];
+  useEffect(() => {
+    const f = (e: KeyboardEvent) => e.key === 'Escape' && close();
+    window.addEventListener('keydown', f); return () => window.removeEventListener('keydown', f);
+  }, [close]);
+  const pola: [string, string | null | undefined][] = [
+    ['Numer księgi wieczystej', kw.numer], ['Typ księgi wieczystej', kw.typ],
+    ['Oznaczenie wydziału prowadzącego księgę wieczystą', kw.wydzial],
+    ['Data zapisania księgi wieczystej', kw.data_zapisania], ['Data zamknięcia księgi wieczystej', kw.data_zamkniecia],
+    ['Położenie', kw.polozenie], ['Właściciel / użytkownik wieczysty', kw.wlasciciel],
+  ];
+  return (
+    <div className="ekw-overlay" onClick={close}>
+      <div className="ekw-page" onClick={(e) => e.stopPropagation()}>
+        <div className="ekw-bar">
+          <b>Księga wieczysta {kw.numer}</b>
+          <span>
+            <button onClick={async () => {
+              const { error } = await supabase.rpc('kw_oznacz_do_odswiezenia', { p_org: kw.org_id, p_numery: [kw.numer] });
+              if (error) say(error.message, false); else { say('Oznaczono do ponownego pobrania.'); reload(); close(); }
+            }}>Odśwież</button>
+            <button className="sec" onClick={async () => {
+              if (!confirm(`Usunąć ${kw.numer} z projektu?`)) return;
+              const { error } = await supabase.from('kw_ksiegi').delete().eq('org_id', kw.org_id).eq('numer', kw.numer);
+              if (error) say(error.message, false); else { reload(); close(); }
+            }}>Usuń</button>
+            <button className="sec" onClick={close}>Zamknij ✕</button>
+          </span>
+        </div>
+        <p className="muted">Synchronizacja: {kw.pobrano_at ? fmt(kw.pobrano_at) : 'brak'}</p>
+        {kw.poprzednie && <p className="warn">Czeka na ponowne pobranie (poprzednia synchronizacja: {fmt(kw.poprzednie.pobrano_at)}).</p>}
+        <table className="ekw">
+          <tbody>
+            {pola.map(([l, v]) => <tr key={l}><td className="ekw-l">{l}</td><td>{v || <span className="no">—</span>}</td></tr>)}
+          </tbody>
+        </table>
+        {dz.map((k) => (<div key={k}><h3 className="ekw-dz">{k}</h3><EkwTable v={d[k]} /></div>))}
+        {!dz.length && <p className="muted">Brak pobranych działów – otwórz księgę w EKW z włączonym skryptem albo użyj „Odśwież”.</p>}
+        {dz.some((k) => !parseRows(d[k])) && <p className="muted">Część działów pobrano starszą wersją skryptu (sam tekst) – „Odśwież” pobierze je w pełnym układzie.</p>}
       </div>
-      <p className="muted">
-        {kw.typ || 'brak danych'} · {kw.wydzial || ''} · synchronizacja: {kw.pobrano_at ? fmt(kw.pobrano_at) : 'brak'}
-      </p>
-      {kw.poprzednie && <p className="warn">Czeka na ponowne pobranie (poprzednia synchronizacja: {fmt(kw.poprzednie.pobrano_at)}).</p>}
-      <button onClick={async () => {
-        const { error } = await supabase.rpc('kw_oznacz_do_odswiezenia', { p_org: kw.org_id, p_numery: [kw.numer] });
-        if (error) say(error.message, false); else { say('Oznaczono do ponownego pobrania.'); reload(); close(); }
-      }}>Odśwież tę księgę</button>
-      <button className="sec" onClick={async () => {
-        if (!confirm(`Usunąć ${kw.numer} z projektu?`)) return;
-        const { error } = await supabase.from('kw_ksiegi').delete().eq('org_id', kw.org_id).eq('numer', kw.numer);
-        if (error) say(error.message, false); else { reload(); close(); }
-      }}>Usuń</button>
-      {dz.map(([k, v]) => (<div key={k}><h2>{k}</h2><pre>{v}</pre></div>))}
-      {!dz.length && <p className="muted">Brak pobranych działów.</p>}
     </div>
   );
 }
