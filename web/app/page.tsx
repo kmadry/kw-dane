@@ -70,6 +70,7 @@ function Dashboard({ session }: { session: Session }) {
   const [orgId, setOrgId] = useState<string>('');
   const [kws, setKws] = useState<Kw[]>([]);
   const [sel, setSel] = useState<Kw | null>(null);
+  const [access, setAccess] = useState<{ allowed: boolean; admin: boolean }>({ allowed: false, admin: false });
   const [msg, setMsg] = useState<{ t: string; ok: boolean } | null>(null);
   const say = (t: string, ok = true) => setMsg({ t, ok });
 
@@ -90,6 +91,7 @@ function Dashboard({ session }: { session: Session }) {
   }, [orgId]);
 
   useEffect(() => { loadOrgs(); }, [loadOrgs]);
+  useEffect(() => { supabase.rpc('kw_my_access').then(({ data }) => data && setAccess(data)); }, [uid]);
   useEffect(() => { setSel(null); loadKws(); const t = setInterval(loadKws, 20000); return () => clearInterval(t); }, [loadKws]);
 
   const org = useMemo(() => orgs.find((o) => o.id === orgId), [orgs, orgId]);
@@ -106,7 +108,8 @@ function Dashboard({ session }: { session: Session }) {
         </div>
       </div>
 
-      <OrgPanel orgs={orgs} orgId={orgId} setOrgId={setOrgId} org={org} reload={loadOrgs} say={say} />
+      <OrgPanel orgs={orgs} orgId={orgId} setOrgId={setOrgId} org={org} reload={loadOrgs} say={say} canCreate={access.allowed} />
+      {access.admin && <AdminPanel say={say} />}
       {msg && <p className={msg.ok ? 'ok' : 'no'}>{msg.t}</p>}
 
       {org && (
@@ -147,7 +150,7 @@ function Dashboard({ session }: { session: Session }) {
   );
 }
 
-function OrgPanel({ orgs, orgId, setOrgId, org, reload, say }: any) {
+function OrgPanel({ orgs, orgId, setOrgId, org, reload, say, canCreate }: any) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   return (
@@ -161,11 +164,14 @@ function OrgPanel({ orgs, orgId, setOrgId, org, reload, say }: any) {
             </select>
           )}
           <div style={{ height: 8 }} />
+          {!canCreate && !orgs.length && <p className="muted">Nie należysz jeszcze do żadnego projektu. Poproś właściciela projektu, żeby dodał Cię po adresie e-mail.</p>}
+          {canCreate && <>
           <input placeholder="Nazwa nowego projektu" value={name} onChange={(e) => setName(e.target.value)} />
           <button disabled={!name.trim()} onClick={async () => {
             const { data, error } = await supabase.rpc('kw_create_org', { p_name: name });
             if (error) say(error.message.includes('not_allowed') ? 'Tworzenie projektów jest ograniczone do zaproszonych kont. Poproś właściciela, żeby dodał Cię do swojego projektu.' : error.message, false); else { setName(''); say('Projekt utworzony.'); await reload(); setOrgId(data); }
           }}>Utwórz projekt</button>
+          </>}
         </div>
         {org?.role === 'owner' && (
           <div>
@@ -261,6 +267,44 @@ function Connect() {
       {code && left === 0 && <p className="muted">Kod wygasł – wygeneruj nowy.</p>}
       {msg && <p className="no">{msg}</p>}
       <p className="muted">Skrypt nie wysyła własnych zapytań do EKW – tylko zapisuje to, co sam przeglądasz. EKW ma ochronę przed automatami, więc przejście przez księgę jest ręczne.</p>
+    </div>
+  );
+}
+
+function AdminPanel({ say }: { say: (t: string, ok?: boolean) => void }) {
+  const [list, setList] = useState<{ email: string; admin: boolean }[]>([]);
+  const [email, setEmail] = useState('');
+  const load = useCallback(async () => {
+    const { data, error } = await supabase.rpc('kw_list_allowed');
+    if (error) say(error.message, false); else setList(data || []);
+  }, [say]);
+  useEffect(() => { load(); }, [load]);
+  return (
+    <div className="card">
+      <h2>Panel administratora – kto może zakładać projekty</h2>
+      <p className="muted">Rejestracja kont jest otwarta (wspólny projekt Supabase), ale własne projekty z księgami mogą tworzyć tylko adresy z tej listy. Do cudzego projektu można być dodanym bez wpisu na liście.</p>
+      <table>
+        <tbody>
+          {list.map((a) => (
+            <tr key={a.email}>
+              <td>{a.email}{a.admin ? ' (admin)' : ''}</td>
+              <td style={{ textAlign: 'right' }}>
+                {!a.admin && <button className="sec" onClick={async () => {
+                  const { error } = await supabase.rpc('kw_disallow_email', { p_email: a.email });
+                  if (error) say(error.message, false); else load();
+                }}>Usuń</button>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+        <input type="email" placeholder="e-mail do dodania" value={email} onChange={(e) => setEmail(e.target.value)} />
+        <button disabled={!email.trim()} onClick={async () => {
+          const { error } = await supabase.rpc('kw_allow_email', { p_email: email });
+          if (error) say(error.message === 'bad_email' ? 'Niepoprawny adres e-mail.' : error.message, false); else { setEmail(''); load(); }
+        }}>Dodaj</button>
+      </div>
     </div>
   );
 }
