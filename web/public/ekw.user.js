@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.7.0
+// @version      5.8.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -195,7 +195,48 @@
   // Zabezpieczenie przed pętlą: ta sama księga max 2 próby automatu w 30 min bez zapisu.
   const tryKey = 'kw_tries';
   const getTries = () => { try { return JSON.parse(GM_getValue(tryKey, '{}')); } catch { return {}; } };
-  const clearTries = (numer) => { const t = getTries(); if (t[numer]) { delete t[numer]; GM_setValue(tryKey, JSON.stringify(t)); } };
+  const clearTries = (numer) => { GM_setValue('kw_streak', 0); const t = getTries(); if (t[numer]) { delete t[numer]; GM_setValue(tryKey, JSON.stringify(t)); } };
+
+  // ===== Bezpieczniki obciążenia: limity, przerwy i zatrzymanie przy problemach =====
+  const LIM = {
+    perDay: 300,            // max ksiąg rozpoczętych w ciągu doby
+    breakEvery: 25,         // co tyle ksiąg – dłuższa przerwa
+    breakMs: [5 * 60e3, 12 * 60e3],
+    gapMs: [8e3, 25e3],     // min. odstęp między kolejnymi księgami
+    maxStreak: 3,           // tyle ksiąg pod rząd bez zapisu = stop
+  };
+  const rnd = ([a, b]) => a + Math.random() * (b - a);
+  const stopAuto = (msg) => { GM_setValue('kw_auto', false); $('ekw-auto').checked = false; say(msg, false); };
+  const fmtMin = (ms) => Math.max(1, Math.round(ms / 60000)) + ' min';
+
+  // Strona z blokadą / limitem zapytań -> natychmiast wyłącz Automat. Captcha rozwiązujesz sam – automat tylko czeka.
+  const pageProblem = () => {
+    const txt = document.body.innerText || '';
+    if (/zbyt wiele (żądań|zapytań)|too many requests|dostęp.{0,40}zablokowan|zablokowan.{0,40}dostęp|access denied|403 forbidden|429/i.test(txt)) return 'block';
+    if (document.querySelector('[id*=captcha i],[name*=captcha i],img[src*=captcha i]') && /kod z obrazka|captcha/i.test(txt)) return 'captcha';
+    return null;
+  };
+
+  // Zwraca true, jeśli wolno rozpocząć kolejną księgę; w przeciwnym razie ustawia opis/odliczanie.
+  function canStartBook() {
+    const prob = pageProblem();
+    if (prob === 'block') { stopAuto('Serwer EKW zgłasza blokadę/limit – Automat wyłączony. Odczekaj i wznów ręcznie.'); return false; }
+    if (prob === 'captcha') { say('Wymagane captcha – rozwiąż je ręcznie; Automat czeka.', false); return false; }
+    const now = Date.now();
+    const day = new Date().toISOString().slice(0, 10);
+    let st; try { st = JSON.parse(GM_getValue('kw_stats', '{}')); } catch { st = {}; }
+    if (st.day !== day) st = { day, n: 0, sinceBreak: 0, last: 0, pauseUntil: 0 };
+    if (st.pauseUntil > now) { say(`Przerwa – wznowienie za ${fmtMin(st.pauseUntil - now)}.`); setTimeout(autoNext, st.pauseUntil - now + 500); return false; }
+    if (st.n >= LIM.perDay) { stopAuto(`Dzienny limit ${LIM.perDay} ksiąg osiągnięty – Automat wyłączony do jutra.`); return false; }
+    if ((GM_getValue('kw_streak', 0) || 0) >= LIM.maxStreak) { stopAuto(`${LIM.maxStreak} księgi pod rząd bez zapisu – Automat wyłączony. Sprawdź ręcznie.`); return false; }
+    const gap = st.last + rnd(LIM.gapMs) - now;
+    if (gap > 0) { setTimeout(autoNext, gap); say(`Odstęp między księgami – ${Math.ceil(gap / 1000)} s.`); return false; }
+    st.n++; st.sinceBreak++; st.last = now;
+    if (st.sinceBreak >= LIM.breakEvery) { st.sinceBreak = 0; st.pauseUntil = now + rnd(LIM.breakMs); }
+    GM_setValue('kw_stats', JSON.stringify(st));
+    GM_setValue('kw_streak', (GM_getValue('kw_streak', 0) || 0) + 1);
+    return true;
+  }
 
   // Strona kryteriów: odśwież kolejkę z bazy, wpisz następną księgę i kliknij „Wyszukaj Księgę”.
   async function autoNext() {
@@ -205,6 +246,7 @@
     await refresh(true);
     const next = fillNext();
     if (!next) { say('Kolejka pusta – wszystkie księgi uzupełnione.'); return; }
+    if (!canStartBook()) return;
     const tries = getTries(), t = tries[next];
     const n = t && Date.now() - t.t < 30 * 60 * 1000 ? t.n : 0;
     if (n >= 2) { say(`Zatrzymano: ${next} – ${n} próby bez zapisu. Sprawdź ręcznie (Automat wyłączony).`, false); GM_setValue('kw_auto', false); $('ekw-auto').checked = false; return; }
