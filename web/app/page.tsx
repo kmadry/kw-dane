@@ -2,7 +2,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase';
-import { buduj, cyfraKontrolna, grupySadow, MAX_ZAKRES, nazwaSadu, pad8 } from '@/lib/kw';
+import { buduj, cyfraKontrolna, grupySadow, nazwaSadu, pad8, policz } from '@/lib/kw';
 
 const EKW_URL = 'https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/wyszukiwanieKW';
 const NUM_RE = /^[A-Z0-9]{4}\/\d{8}\/\d$/;
@@ -211,14 +211,18 @@ function AddKw({ orgId, uid, reload, say }: any) {
   const dokladny = wszystkie.find((x) => x[0] === filtr.trim().toUpperCase());
   // wybór ręczny, a gdy go brak: dokładny kod z pola szukania lub jedyny wynik filtra
   const kod = kodSel && wszystkie.some((x) => x[0] === kodSel) ? kodSel : dokladny ? dokladny[0] : wszystkie.length === 1 ? wszystkie[0][0] : '';
-  const z = useMemo(() => (od ? buduj(kod, od, doo) : { numery: [] as string[], blad: '' }), [kod, od, doo]);
+  const z = useMemo(() => (od ? policz(kod, od, doo) : { ile: 0, blad: '' } as { ile: number; pierwszy?: string; ostatni?: string; blad?: string }), [kod, od, doo]);
 
   async function dodaj(nums: string[]) {
-    const { error } = await supabase.from('kw_ksiegi').upsert(
-      nums.map((numer) => ({ org_id: orgId, numer, added_by: uid })),
-      { onConflict: 'org_id,numer', ignoreDuplicates: true });
-    if (error) say(error.message, false); else { say(`Dodano: ${nums.length} (duplikaty pominięte).`); reload(); return true; }
-    return false;
+    const N = 1000;
+    for (let i = 0; i < nums.length; i += N) {
+      const { error } = await supabase.from('kw_ksiegi').upsert(
+        nums.slice(i, i + N).map((numer) => ({ org_id: orgId, numer, added_by: uid })),
+        { onConflict: 'org_id,numer', ignoreDuplicates: true });
+      if (error) { say(`Błąd po ${i} ksiegach: ${error.message}`, false); reload(); return false; }
+      if (nums.length > N) say(`Dodawanie… ${Math.min(i + N, nums.length)} / ${nums.length}`);
+    }
+    say(`Dodano: ${nums.length} (duplikaty pominięte).`); reload(); return true;
   }
   const digits = (v: string) => v.replace(/\D/g, '').slice(0, 8);
   const cyfra = kod && od ? cyfraKontrolna(kod, pad8(od)) : null;
@@ -259,15 +263,14 @@ function AddKw({ orgId, uid, reload, say }: any) {
             Cyfra kontrolna jest wyliczana automatycznie{cyfra !== null ? <> (dla pierwszej: <b>{cyfra}</b>)</> : null}.
           </p>
           {z.blad && od && <p className="no">{z.blad}</p>}
-          {z.numery.length > 0 && (
+          {z.ile > 0 && (
             <p className="muted">
-              Zostanie dodanych: <b>{z.numery.length}</b> · {z.numery[0]}{z.numery.length > 1 ? ` … ${z.numery[z.numery.length - 1]}` : ''}
+              Zostanie dodanych: <b>{z.ile.toLocaleString('pl-PL')}</b> · {z.pierwszy}{z.ile > 1 ? ` … ${z.ostatni}` : ''}
             </p>
           )}
-          <button disabled={!z.numery.length} onClick={async () => { if (await dodaj(z.numery)) { setOd(''); setDoo(''); } }}>
-            Dodaj {z.numery.length > 1 ? `${z.numery.length} ksiąg` : 'księgę'}
+          <button disabled={!z.ile} onClick={async () => { if (z.ile > 5000 && !window.confirm(`Dodać ${z.ile.toLocaleString('pl-PL')} ksiąg?`)) return; if (await dodaj(buduj(kod, od, doo).numery)) { setOd(''); setDoo(''); } }}>
+            Dodaj {z.ile > 1 ? `${z.ile.toLocaleString('pl-PL')} ksiąg` : 'księgę'}
           </button>
-          <span className="muted"> (zakres do {MAX_ZAKRES} naraz)</span>
         </div>
       </div>
       <details style={{ marginTop: 10 }}>

@@ -42,7 +42,6 @@ export function cyfraKontrolna(kod: string, numer8: string): number {
 /** Uzupełnia zerami z lewej do 8 cyfr (jak pole numeru w EKW). */
 export const pad8 = (v: string) => v.replace(/\D/g, '').slice(0, 8).padStart(8, '0');
 
-export const MAX_ZAKRES = 500;
 export type Zakres = { numery: string[]; blad?: string };
 
 /** Numery KW z zakresu (od–do włącznie) dla danego kodu wydziału; do puste = pojedynczy numer. */
@@ -53,8 +52,20 @@ export function buduj(kod: string, od: string, doo: string): Zakres {
   const b = doo.replace(/\D/g, '') ? parseInt(doo.replace(/\D/g, ''), 10) : a;
   if (b < a) return { numery: [], blad: 'Numer „do” nie może być mniejszy niż „od”.' };
   if (a > 99999999 || b > 99999999) return { numery: [], blad: 'Numer ma najwyżej 8 cyfr.' };
-  if (b - a + 1 > MAX_ZAKRES) return { numery: [], blad: `Najwyżej ${MAX_ZAKRES} księgi naraz.` };
   const out: string[] = [];
   for (let n = a; n <= b; n++) { const p = String(n).padStart(8, '0'); out.push(`${kod}/${p}/${cyfraKontrolna(kod, p)}`); }
   return { numery: out };
+}
+
+/** Podgląd zakresu bez generowania wszystkich numerów (dla dużych zakresów). */
+export function policz(kod: string, od: string, doo: string): { ile: number; pierwszy?: string; ostatni?: string; blad?: string } {
+  if (!/^[A-Z0-9]{4}$/.test(kod)) return { ile: 0, blad: 'Wybierz sąd (kod wydziału).' };
+  const da = od.replace(/\D/g, '');
+  if (!da) return { ile: 0, blad: 'Podaj numer księgi.' };
+  const a = parseInt(da, 10);
+  const b = doo.replace(/\D/g, '') ? parseInt(doo.replace(/\D/g, ''), 10) : a;
+  if (b < a) return { ile: 0, blad: 'Numer „do” nie może być mniejszy niż „od”.' };
+  if (a > 99999999 || b > 99999999) return { ile: 0, blad: 'Numer ma najwyżej 8 cyfr.' };
+  const f = (n: number) => { const p = String(n).padStart(8, '0'); return `${kod}/${p}/${cyfraKontrolna(kod, p)}`; };
+  return { ile: b - a + 1, pierwszy: f(a), ostatni: f(b) };
 }
