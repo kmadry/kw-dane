@@ -44,7 +44,7 @@ function AuthForm() {
     setBusy(true); setMsg('');
     const { data, error } = kind === 'login'
       ? await supabase.auth.signInWithPassword({ email, password })
-      : await supabase.auth.signUp({ email, password });
+      : await supabase.auth.signUp({ email, password, options: { emailRedirectTo: window.location.origin } });
     setBusy(false);
     if (error) setMsg(error.message);
     else if (kind === 'signup' && !data.session) setMsg('Konto utworzone – potwierdź adres e-mail, a potem zaloguj się.');
