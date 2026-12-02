@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.5.0
+// @version      5.6.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -139,12 +139,16 @@
       <div id="ekw-main" style="display:none">
         <div style="font-size:12px;color:#555">Zalogowano: <span id="ekw-who"></span> <a href="#" id="ekw-logout">wyloguj</a></div>
         <div style="margin:6px 0"><button id="ekw-load">Odśwież kolejkę</button> <button id="ekw-fill">Następna niezsynchronizowana</button></div>
+        <label style="font-size:12px"><input type="checkbox" id="ekw-auto"> Automat (sam przechodzi po księgach)</label>
         <div id="ekw-queue" style="max-height:110px;overflow:auto;font-size:12px"></div>
       </div>
     </div>`;
   document.body.appendChild(box);
   const $ = (id) => box.querySelector('#' + id);
   const say = (s, ok = true) => { $('ekw-last').style.color = ok ? '#060' : '#b00'; $('ekw-last').textContent = s; };
+  const autoOn = () => GM_getValue('kw_auto', true) !== false;
+  $('ekw-auto').checked = autoOn();
+  $('ekw-auto').onchange = (e) => { GM_setValue('kw_auto', e.target.checked); say(e.target.checked ? 'Automat włączony.' : 'Automat wyłączony.'); };
   $('ekw-min').onclick = (e) => { e.preventDefault(); const b = $('ekw-body'); b.style.display = b.style.display === 'none' ? '' : 'none'; };
 
   function showState() {
@@ -171,24 +175,51 @@
   };
   $('ekw-logout').onclick = (e) => { e.preventDefault(); setSession(null); setQueue([]); showState(); say('Wylogowano.'); };
   $('ekw-load').onclick = () => refresh(false);
-  $('ekw-fill').onclick = () => {
+  function fillNext() {
     const next = getQueue()[0];
-    if (!next) { say('Kolejka pusta – nic do uzupełnienia.'); return; }
+    if (!next) return null;
     const [w, nr, c] = next.split('/');
     const set = (el, v) => { if (!el) return; el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
     set(document.querySelector('#kodWydzialuInput'), w);
     set(document.querySelector('#kodWydzialu'), w);
     set(document.querySelector('input[name=numerKw]'), nr);
     set(document.querySelector('#cyfraKontrolna'), c);
+    return next;
+  }
+  $('ekw-fill').onclick = () => {
+    const next = fillNext();
+    if (!next) { say('Kolejka pusta – nic do uzupełnienia.'); return; }
     say(`Wpisano ${next} – kliknij „Wyszukaj Księgę” i przejdź przez 5 działów.`);
   };
+
+  // Zabezpieczenie przed pętlą: ta sama księga max 2 próby automatu w 30 min bez zapisu.
+  const tryKey = 'kw_tries';
+  const getTries = () => { try { return JSON.parse(GM_getValue(tryKey, '{}')); } catch { return {}; } };
+  const clearTries = (numer) => { const t = getTries(); if (t[numer]) { delete t[numer]; GM_setValue(tryKey, JSON.stringify(t)); } };
+
+  // Strona kryteriów: odśwież kolejkę z bazy, wpisz następną księgę i kliknij „Wyszukaj Księgę”.
+  async function autoNext() {
+    if (!autoOn() || !getSession()) return;
+    const btn = document.querySelector('#wyszukaj');
+    if (!btn || !document.querySelector('#kodWydzialuInput')) return;
+    await refresh(true);
+    const next = fillNext();
+    if (!next) { say('Kolejka pusta – wszystkie księgi uzupełnione.'); return; }
+    const tries = getTries(), t = tries[next];
+    const n = t && Date.now() - t.t < 30 * 60 * 1000 ? t.n : 0;
+    if (n >= 2) { say(`Zatrzymano: ${next} – ${n} próby bez zapisu. Sprawdź ręcznie (Automat wyłączony).`, false); GM_setValue('kw_auto', false); $('ekw-auto').checked = false; return; }
+    tries[next] = { n: n + 1, t: Date.now() }; GM_setValue(tryKey, JSON.stringify(tries));
+    say(`Szukam ${next}…`);
+    clickLater(btn);
+  }
 
   // ----- start: stan, auto-odświeżanie, zapis oglądanej strony -----
   showState();
   if (getSession()) refresh(true);
+  autoNext();
   setInterval(() => refresh(true), 3 * 60 * 1000);
 
-  const clickLater = (el) => setTimeout(() => el.click(), 300);
+  const clickLater = (el) => { if (autoOn()) setTimeout(() => el.click(), 300); };
   const DZ_ORDER = ['Dział I-O', 'Dział I-Sp', 'Dział II', 'Dział III', 'Dział IV'];
   // następna dostępna zakładka działu po bieżącym (pomija brakujące); null = to był ostatni
   const nextDzial = (cur) => {
@@ -217,6 +248,7 @@
       const st = await api('POST', '/rest/v1/rpc/kw_oznacz_nieznaleziona', { body: { p_numer: numer } });
       if (st === 'nieznana') { say(`Księgi ${numer} nie ma na Twojej liście – dodaj ją w aplikacji www.`, false); return true; }
       say(`Zapisano do bazy: ${numer} – nie została odnaleziona w EKW`);
+      clearTries(numer);
       setQueue(getQueue().filter((k) => k !== numer)); renderQueue();
     } catch (e) { say('Błąd zapisu: ' + e.message, false); }
     // po zapisie (udanym lub nie) wracamy do kryteriów, żeby można było wpisać kolejną księgę
@@ -259,6 +291,7 @@
     try {
       const st = await api('POST', '/rest/v1/rpc/kw_zapisz', { body: { p_numer: r.numer, p_naglowek: r.naglowek || null, p_dzial: r.dzial || null, p_tekst: r.tekst || null } });
       if (st === 'nieznana') { say(`Księgi ${r.numer} nie ma na Twojej liście – dodaj ją w aplikacji www.`, false); return; }
+      clearTries(r.numer);
       say(`Zapisano do bazy: ${r.numer} – ${r.dzial || 'dane identyfikacyjne'} (${st})`);
       if (st === 'kompletne') setQueue(getQueue().filter((k) => k !== r.numer));
       renderQueue();
