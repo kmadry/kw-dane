@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.8.0
+// @version      5.9.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -141,15 +141,53 @@
         <div style="margin:6px 0"><button id="ekw-load">Odśwież kolejkę</button> <button id="ekw-fill">Następna niezsynchronizowana</button></div>
         <label style="font-size:12px"><input type="checkbox" id="ekw-auto"> Automat (sam przechodzi po księgach)</label>
         <div id="ekw-queue" style="max-height:110px;overflow:auto;font-size:12px"></div>
+        <div style="margin-top:6px"><button id="ekw-logbtn">Dziennik</button> <button id="ekw-logdl">Pobierz CSV</button> <button id="ekw-logclr">Wyczyść</button></div>
+        <div id="ekw-log" style="display:none;max-height:150px;overflow:auto;font:11px monospace;white-space:pre-wrap;border-top:1px solid #ccc;margin-top:4px"></div>
       </div>
     </div>`;
   document.body.appendChild(box);
   const $ = (id) => box.querySelector('#' + id);
   const say = (s, ok = true) => { $('ekw-last').style.color = ok ? '#060' : '#b00'; $('ekw-last').textContent = s; };
+
+  // ===== Dziennik zdarzeń (lokalnie, ostatnie 1000 wpisów): każdy ruch automatu i każda blokada =====
+  const LOGKEY = 'kw_log';
+  const getLog = () => { try { return JSON.parse(GM_getValue(LOGKEY, '[]')); } catch { return []; } };
+  const logEv = (type, d = '') => {
+    try {
+      const log = getLog(), now = Date.now();
+      let st = {}; try { st = JSON.parse(GM_getValue('kw_stats', '{}')); } catch {}
+      let extra = '';
+      if (type === 'blokada' || type === 'captcha') {
+        const prev = [...log].reverse().find((e) => e.type === 'blokada' || e.type === 'captcha');
+        const sinceMin = prev ? Math.round((now - prev.t) / 60000) : null;
+        const booksSince = log.filter((e) => e.type === 'start' && (!prev || e.t > prev.t)).length;
+        extra = ` | dziś ksiąg: ${st.n || 0}, od poprzedniej blokady: ${sinceMin === null ? 'brak' : sinceMin + ' min'} / ${booksSince} ksiąg`;
+      }
+      log.push({ t: now, type, d: String(d) + extra, n: st.n || 0 });
+      GM_setValue(LOGKEY, JSON.stringify(log.slice(-1000)));
+      renderLog();
+    } catch {}
+  };
+  const fmtT = (t) => new Date(t).toLocaleString('pl-PL', { hour12: false });
+  const renderLog = () => {
+    const el = box.querySelector('#ekw-log'); if (!el || el.style.display === 'none') return;
+    el.textContent = getLog().slice(-40).reverse().map((e) => `${fmtT(e.t)}  [${e.type}] ${e.d}`).join('\n') || 'Dziennik pusty.';
+  };
   const autoOn = () => GM_getValue('kw_auto', true) !== false;
   $('ekw-auto').checked = autoOn();
   $('ekw-auto').onchange = (e) => { GM_setValue('kw_auto', e.target.checked); say(e.target.checked ? 'Automat włączony.' : 'Automat wyłączony.'); };
   $('ekw-min').onclick = (e) => { e.preventDefault(); const b = $('ekw-body'); b.style.display = b.style.display === 'none' ? '' : 'none'; };
+
+  $('ekw-logbtn').onclick = () => { const el = $('ekw-log'); el.style.display = el.style.display === 'none' ? '' : 'none'; renderLog(); };
+  $('ekw-logclr').onclick = () => { if (window.confirm('Wyczyścić dziennik?')) { GM_setValue(LOGKEY, '[]'); renderLog(); } };
+  $('ekw-logdl').onclick = () => {
+    const q = (v) => '"' + String(v).replace(/"/g, '""') + '"';
+    const csv = 'czas;typ;opis;ksiegi_dzis\n' + getLog().map((e) => [new Date(e.t).toISOString(), e.type, q(e.d), e.n].join(';')).join('\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = `ekw-dziennik-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+  };
 
   function showState() {
     const s = getSession();
@@ -166,7 +204,7 @@
       const rows = await api('GET', '/rest/v1/kw_ksiegi?select=numer&status=not.in.(kompletne,nie_znaleziona)&order=created_at.asc,numer.asc');
       setQueue([...new Set(rows.map((r) => r.numer))]); renderQueue();
       if (!quiet) say('Kolejka wczytana z bazy.');
-    } catch (e) { say('Błąd bazy: ' + e.message, false); showState(); }
+    } catch (e) { logEv('blad', 'baza: ' + e.message); say('Błąd bazy: ' + e.message, false); showState(); }
   }
 
   $('ekw-pair').onclick = async () => {
@@ -206,13 +244,13 @@
     maxStreak: 3,           // tyle ksiąg pod rząd bez zapisu = stop
   };
   const rnd = ([a, b]) => a + Math.random() * (b - a);
-  const stopAuto = (msg) => { GM_setValue('kw_auto', false); $('ekw-auto').checked = false; say(msg, false); };
+  const stopAuto = (msg) => { logEv('stop', msg); GM_setValue('kw_auto', false); $('ekw-auto').checked = false; say(msg, false); };
   const fmtMin = (ms) => Math.max(1, Math.round(ms / 60000)) + ' min';
 
   // Strona z blokadą / limitem zapytań -> natychmiast wyłącz Automat. Captcha rozwiązujesz sam – automat tylko czeka.
   const pageProblem = () => {
     const txt = document.body.innerText || '';
-    if (/zbyt wiele (żądań|zapytań)|too many requests|dostęp.{0,40}zablokowan|zablokowan.{0,40}dostęp|access denied|403 forbidden|429/i.test(txt)) return 'block';
+    if (/zbyt wiele (żądań|zapytań)|too many requests|dostęp.{0,40}zablokowan|zablokowan.{0,40}dostęp|access denied|403 forbidden|(http|error|status)\s*(code)?:?\s*(429|403)\b/i.test(txt)) return 'block';
     if (document.querySelector('[id*=captcha i],[name*=captcha i],img[src*=captcha i]') && /kod z obrazka|captcha/i.test(txt)) return 'captcha';
     return null;
   };
@@ -220,19 +258,19 @@
   // Zwraca true, jeśli wolno rozpocząć kolejną księgę; w przeciwnym razie ustawia opis/odliczanie.
   function canStartBook() {
     const prob = pageProblem();
-    if (prob === 'block') { stopAuto('Serwer EKW zgłasza blokadę/limit – Automat wyłączony. Odczekaj i wznów ręcznie.'); return false; }
-    if (prob === 'captcha') { say('Wymagane captcha – rozwiąż je ręcznie; Automat czeka.', false); return false; }
+    if (prob === 'block') { logEv('blokada', 'komunikat blokady/limitu na stronie'); stopAuto('Serwer EKW zgłasza blokadę/limit – Automat wyłączony. Odczekaj i wznów ręcznie.'); return false; }
+    if (prob === 'captcha') { logEv('captcha', 'wymagane ręczne rozwiązanie'); say('Wymagane captcha – rozwiąż je ręcznie; Automat czeka.', false); return false; }
     const now = Date.now();
     const day = new Date().toISOString().slice(0, 10);
     let st; try { st = JSON.parse(GM_getValue('kw_stats', '{}')); } catch { st = {}; }
     if (st.day !== day) st = { day, n: 0, sinceBreak: 0, last: 0, pauseUntil: 0 };
-    if (st.pauseUntil > now) { say(`Przerwa – wznowienie za ${fmtMin(st.pauseUntil - now)}.`); setTimeout(autoNext, st.pauseUntil - now + 500); return false; }
-    if (st.n >= LIM.perDay) { stopAuto(`Dzienny limit ${LIM.perDay} ksiąg osiągnięty – Automat wyłączony do jutra.`); return false; }
+    if (st.pauseUntil > now) { logEv('pauza', `trwa, jeszcze ${fmtMin(st.pauseUntil - now)}`); say(`Przerwa – wznowienie za ${fmtMin(st.pauseUntil - now)}.`); setTimeout(autoNext, st.pauseUntil - now + 500); return false; }
+    if (st.n >= LIM.perDay) { logEv('limit', `dzienny limit ${LIM.perDay}`); stopAuto(`Dzienny limit ${LIM.perDay} ksiąg osiągnięty – Automat wyłączony do jutra.`); return false; }
     if ((GM_getValue('kw_streak', 0) || 0) >= LIM.maxStreak) { stopAuto(`${LIM.maxStreak} księgi pod rząd bez zapisu – Automat wyłączony. Sprawdź ręcznie.`); return false; }
     const gap = st.last + rnd(LIM.gapMs) - now;
-    if (gap > 0) { setTimeout(autoNext, gap); say(`Odstęp między księgami – ${Math.ceil(gap / 1000)} s.`); return false; }
+    if (gap > 0) { logEv('odstep', `czekam ${Math.ceil(gap / 1000)} s`); setTimeout(autoNext, gap); say(`Odstęp między księgami – ${Math.ceil(gap / 1000)} s.`); return false; }
     st.n++; st.sinceBreak++; st.last = now;
-    if (st.sinceBreak >= LIM.breakEvery) { st.sinceBreak = 0; st.pauseUntil = now + rnd(LIM.breakMs); }
+    if (st.sinceBreak >= LIM.breakEvery) { st.sinceBreak = 0; st.pauseUntil = now + rnd(LIM.breakMs); logEv('pauza', `start przerwy ${fmtMin(st.pauseUntil - now)}`); }
     GM_setValue('kw_stats', JSON.stringify(st));
     GM_setValue('kw_streak', (GM_getValue('kw_streak', 0) || 0) + 1);
     return true;
@@ -249,14 +287,17 @@
     if (!canStartBook()) return;
     const tries = getTries(), t = tries[next];
     const n = t && Date.now() - t.t < 30 * 60 * 1000 ? t.n : 0;
-    if (n >= 2) { say(`Zatrzymano: ${next} – ${n} próby bez zapisu. Sprawdź ręcznie (Automat wyłączony).`, false); GM_setValue('kw_auto', false); $('ekw-auto').checked = false; return; }
+    if (n >= 2) { logEv('limit', `${next}: ${n} próby bez zapisu`); say(`Zatrzymano: ${next} – ${n} próby bez zapisu. Sprawdź ręcznie (Automat wyłączony).`, false); GM_setValue('kw_auto', false); $('ekw-auto').checked = false; return; }
     tries[next] = { n: n + 1, t: Date.now() }; GM_setValue(tryKey, JSON.stringify(tries));
+    logEv('start', `${next} (próba ${n + 1})`);
     say(`Szukam ${next}…`);
     clickLater(btn);
   }
 
   // ----- start: stan, auto-odświeżanie, zapis oglądanej strony -----
   showState();
+  logEv('strona', location.pathname.replace(/^.*KsiegiWieczyste/, '') || '/');
+  { const pr = pageProblem(); if (pr) logEv(pr === 'block' ? 'blokada' : 'captcha', 'wykryte przy wczytaniu strony'); }
   if (getSession()) refresh(true);
   autoNext();
   setInterval(() => refresh(true), 3 * 60 * 1000);
@@ -267,7 +308,7 @@
     if (Math.random() < 0.12) ms += 1500 + Math.random() * 3000;
     return Math.round(ms);
   };
-  const clickLater = (el) => { if (autoOn()) setTimeout(() => el.click(), humanDelay()); };
+  const clickLater = (el) => { if (!autoOn()) return; const ms = humanDelay(); logEv('klik', `${(el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 40)} za ${ms} ms`); setTimeout(() => el.click(), ms); };
   const DZ_ORDER = ['Dział I-O', 'Dział I-Sp', 'Dział II', 'Dział III', 'Dział IV'];
   // następna dostępna zakładka działu po bieżącym (pomija brakujące); null = to był ostatni
   const nextDzial = (cur) => {
@@ -295,10 +336,11 @@
     try {
       const st = await api('POST', '/rest/v1/rpc/kw_oznacz_nieznaleziona', { body: { p_numer: numer } });
       if (st === 'nieznana') { say(`Księgi ${numer} nie ma na Twojej liście – dodaj ją w aplikacji www.`, false); return true; }
+      logEv('nieodnaleziona', numer);
       say(`Zapisano do bazy: ${numer} – nie została odnaleziona w EKW`);
       clearTries(numer);
       setQueue(getQueue().filter((k) => k !== numer)); renderQueue();
-    } catch (e) { say('Błąd zapisu: ' + e.message, false); }
+    } catch (e) { logEv('blad', 'zapis: ' + e.message); say('Błąd zapisu: ' + e.message, false); }
     // po zapisie (udanym lub nie) wracamy do kryteriów, żeby można było wpisać kolejną księgę
     const back = document.querySelector('#powrotDoKryterii');
     if (back && !back.disabled) clickLater(back);
@@ -340,9 +382,10 @@
       const st = await api('POST', '/rest/v1/rpc/kw_zapisz', { body: { p_numer: r.numer, p_naglowek: r.naglowek || null, p_dzial: r.dzial || null, p_tekst: r.tekst || null } });
       if (st === 'nieznana') { say(`Księgi ${r.numer} nie ma na Twojej liście – dodaj ją w aplikacji www.`, false); return; }
       clearTries(r.numer);
+      logEv('zapis', `${r.numer} – ${r.dzial || 'dane identyfikacyjne'} (${st})`);
       say(`Zapisano do bazy: ${r.numer} – ${r.dzial || 'dane identyfikacyjne'} (${st})`);
       if (st === 'kompletne') setQueue(getQueue().filter((k) => k !== r.numer));
       renderQueue();
-    } catch (e) { say('Błąd zapisu: ' + e.message, false); }
+    } catch (e) { logEv('blad', 'zapis: ' + e.message); say('Błąd zapisu: ' + e.message, false); }
   }
 })();
