@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.17.3
+// @version      5.18.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -349,9 +349,9 @@
   // ===== Bezpieczniki obciążenia: limity, przerwy i zatrzymanie przy problemach =====
   const LIM = {
     perDay: 300,            // max ksiąg rozpoczętych w ciągu doby
-    breakEvery: 25,         // co tyle ksiąg – dłuższa przerwa
-    breakMs: [5 * 60e3, 12 * 60e3],
-    gapMs: [8e3, 25e3],     // min. odstęp między kolejnymi księgami
+    breakEvery: 10,         // co tyle ksiąg – dłuższa przerwa
+    breakMs: [3 * 60e3, 6 * 60e3],
+    gapMs: [30e3, 90e3],    // min. odstęp między kolejnymi księgami
     maxStreak: 3,           // tyle ksiąg pod rząd bez zapisu = stop
   };
   const rnd = ([a, b]) => a + Math.random() * (b - a);
@@ -416,10 +416,10 @@
   setInterval(flushLog, 60 * 1000);
   flushLog();
 
-  // Losowe opóźnienie imitujące człowieka: ~0,8–2,6 s (rozkład zbliżony do dzwonowego), czasem dłuższa „chwila zastanowienia”.
+  // Losowe opóźnienie między krokami: ~4–10 s (rozkład zbliżony do dzwonowego), czasem dłuższa „chwila zastanowienia”.
   const humanDelay = () => {
-    let ms = 800 + (Math.random() + Math.random()) * 900;
-    if (Math.random() < 0.12) ms += 1500 + Math.random() * 3000;
+    let ms = 4000 + (Math.random() + Math.random()) * 3000;          // ~4–10 s między krokami
+    if (Math.random() < 0.1) ms += 5000 + Math.random() * 10000;     // czasem dłuższa „chwila zastanowienia” (+5–15 s)
     return Math.round(ms);
   };
   const clickLater = (el) => { if (!autoOn()) return; const ms = humanDelay(); logEv('klik', `${(el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 40)} za ${ms} ms`); setTimeout(() => el.click(), ms); };
