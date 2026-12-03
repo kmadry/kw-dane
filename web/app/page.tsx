@@ -397,13 +397,15 @@ const LOG_ALERT = ['blokada', 'captcha', 'stop', 'limit', 'blad'];
 function LogPanel() {
   const [rows, setRows] = useState<LogRow[]>([]);
   const [onlyAlerts, setOnlyAlerts] = useState(false);
+  const [kind, setKind] = useState<'wszystko' | 'automat' | 'uzytkownik'>('wszystko');
   const [err, setErr] = useState('');
   const load = useCallback(async () => {
     let q = supabase.from('kw_log').select('id,t,type,detail,n,ver').order('t', { ascending: false }).limit(200);
     if (onlyAlerts) q = q.in('type', LOG_ALERT);
+    if (kind === 'uzytkownik') q = q.like('type', 'uz:%'); else if (kind === 'automat') q = q.not('type', 'like', 'uz:%');
     const { data, error } = await q;
     if (error) setErr(error.message); else { setErr(''); setRows((data as LogRow[]) || []); }
-  }, [onlyAlerts]);
+  }, [onlyAlerts, kind]);
   useEffect(() => { load(); }, [load]);
   const today = new Date().toDateString();
   const blocks = rows.filter((r) => (r.type === 'blokada' || r.type === 'captcha') && new Date(r.t).toDateString() === today).length;
@@ -412,10 +414,15 @@ function LogPanel() {
   return (
     <div className="card">
       <h2>Dziennik skryptu EKW</h2>
-      <p className="muted">Ruchy automatu i blokady wysyłane ze skryptu (co minutę, a przy blokadzie od razu). Wpisy „blokada/captcha” zawierają tempo, przy którym wystąpiły.</p>
+      <p className="muted">Ruchy automatu, blokady oraz Twoje akcje na stronie EUKW (typy „uz:…”: klik, pole, klawisz, karta, okno, przewijanie, schowek, czas) wysyłane ze skryptu (co minutę, a przy blokadzie od razu). Wpisy „blokada/captcha” zawierają tempo, przy którym wystąpiły.</p>
       <p>Dziś: <b>{maxN}</b> ksiąg rozpoczętych, <b className={blocks ? 'no' : 'ok'}>{blocks}</b> blokad/captcha.
         {lastBlock && <> Ostatnia: {fmt(lastBlock.t)} – {lastBlock.detail}</>}</p>
       <label style={{ fontSize: 13 }}><input type="checkbox" checked={onlyAlerts} onChange={(e) => setOnlyAlerts(e.target.checked)} /> tylko blokady, limity, stopy i błędy</label>{' '}
+      {' '}<select value={kind} onChange={(e) => setKind(e.target.value as any)} style={{ fontSize: 13 }}>
+        <option value="wszystko">wszystkie wpisy</option>
+        <option value="automat">tylko automat i blokady</option>
+        <option value="uzytkownik">tylko moje akcje (uz:…)</option>
+      </select>{' '}
       <button className="sec" onClick={load}>Odśwież</button>
       {err && <p className="no">{err}</p>}
       <div style={{ maxHeight: 320, overflow: 'auto', marginTop: 8 }}>

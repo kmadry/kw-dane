@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.13.0
-// @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
+// @version      5.14.0
+// @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia, wpisy w polach, przełączanie kart, czas na stronie). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -158,7 +158,7 @@
   const $ = (id) => box.querySelector('#' + id);
   const say = (s, ok = true) => { $('ekw-last').style.color = ok ? '#060' : '#b00'; $('ekw-last').textContent = s; };
 
-  // ===== Dziennik zdarzeń (lokalnie, ostatnie 1000 wpisów): każdy ruch automatu i każda blokada =====
+  // ===== Dziennik zdarzeń (lokalnie, ostatnie 3000 wpisów): każdy ruch automatu i każda blokada =====
   const LOGKEY = 'kw_log';
   const getLog = () => { try { return JSON.parse(GM_getValue(LOGKEY, '[]')); } catch { return []; } };
   const logEv = (type, d = '') => {
@@ -173,7 +173,7 @@
         extra = ` | dziś ksiąg: ${st.n || 0}, od poprzedniej blokady: ${sinceMin === null ? 'brak' : sinceMin + ' min'} / ${booksSince} ksiąg`;
       }
       log.push({ t: now, type, d: String(d) + extra, n: st.n || 0 });
-      GM_setValue(LOGKEY, JSON.stringify(log.slice(-1000)));
+      GM_setValue(LOGKEY, JSON.stringify(log.slice(-3000)));
       renderLog();
       if (['blokada', 'captcha', 'stop', 'limit'].includes(type)) flushLog();
     } catch {}
@@ -193,6 +193,7 @@
         body: batch.map((e) => ({ t: new Date(e.t).toISOString(), type: e.type, detail: e.d, n: e.n, ver })),
       });
       GM_setValue('kw_log_synced', batch[batch.length - 1].t);
+      if (getLog().some((e) => e.t > batch[batch.length - 1].t)) setTimeout(flushLog, 1500);   // zaległe wpisy – kolejna partia
     } catch {} finally { flushing = false; }
   }
   const fmtT = (t) => new Date(t).toLocaleString('pl-PL', { hour12: false });
@@ -200,6 +201,52 @@
     const el = box.querySelector('#ekw-log'); if (!el || el.style.display === 'none') return;
     el.textContent = getLog().slice(-40).reverse().map((e) => `${fmtT(e.t)}  [${e.type}] ${e.d}`).join('\n') || 'Dziennik pusty.';
   };
+  // ===== Akcje użytkownika na stronie EUKW (typy „uz:…”) =====
+  // Tylko prawdziwe zdarzenia (isTrusted) – kliknięcia automatu (el.click() ze skryptu) są nieufne i mają własny wpis „klik”.
+  // Wartości pól zapisujemy tylko dla pól z numerem księgi; w pozostałych (np. captcha) – wyłącznie długość.
+  const KW_FIELDS = /^(kodWydzialu|kodWydzialuInput|numerKw|nrKw|cyfraKontrolna|cyfraK|kodEci)$/;
+  const uz = (type, d) => logEv('uz:' + type, d);
+  const descr = (el) => {
+    if (!el || !el.tagName) return '';
+    const own = box.contains(el) ? '[panel] ' : '';
+    const id = el.id ? '#' + el.id : el.name ? `[${el.name}]` : el.tagName.toLowerCase();
+    const isBtn = /^(submit|button)$/i.test(el.type || '');
+    const label = String((isBtn && el.value) || el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 50);
+    return own + id + (label ? ` „${label}”` : '');
+  };
+  const pageT0 = Date.now(); let visMs = 0, visSince = document.visibilityState === 'visible' ? pageT0 : 0, lastScroll = 0;
+  document.addEventListener('click', (e) => {
+    if (!e.isTrusted) return;
+    uz('klik', descr((e.target.closest && e.target.closest('a,button,input,select,label,summary,[onclick]')) || e.target));
+  }, true);
+  document.addEventListener('change', (e) => {
+    if (!e.isTrusted) return;
+    const el = e.target, key = el.name || el.id || '';
+    const val = el.type === 'checkbox' || el.type === 'radio' ? (el.checked ? 'zaznaczone' : 'odznaczone')
+      : KW_FIELDS.test(key) && el.type !== 'password' ? `„${el.value}”` : `(${String(el.value || '').length} znaków)`;
+    uz('pole', `${descr(el)} = ${val}`);
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (!e.isTrusted || !/^(Enter|Escape|F5)$/.test(e.key)) return;
+    uz('klawisz', `${e.key} w ${descr(e.target)}`);
+  }, true);
+  document.addEventListener('copy', (e) => { if (e.isTrusted) uz('schowek', `kopiowanie ${String(window.getSelection()).length} znaków`); }, true);
+  document.addEventListener('paste', (e) => { if (e.isTrusted) uz('schowek', `wklejenie do ${descr(e.target)}`); }, true);
+  window.addEventListener('scroll', () => { const n = Date.now(); if (n - lastScroll > 10000) { lastScroll = n; uz('przewijanie', `y=${Math.round(window.scrollY)}`); } }, { passive: true, capture: true });
+  document.addEventListener('visibilitychange', () => {
+    const hidden = document.visibilityState !== 'visible', n = Date.now();
+    if (hidden && visSince) { visMs += n - visSince; visSince = 0; } else if (!hidden && !visSince) visSince = n;
+    uz('karta', hidden ? 'karta ukryta (przełączono kartę/okno)' : 'karta widoczna');
+  });
+  window.addEventListener('blur', () => uz('okno', 'okno straciło fokus'));
+  window.addEventListener('focus', () => uz('okno', 'okno odzyskało fokus'));
+  // wyjście ze strony: ile czasu otwarta i ile z tego widoczna (zapisze się lokalnie, do bazy poleci przy następnym załadowaniu)
+  window.addEventListener('pagehide', () => {
+    const n = Date.now(); if (visSince) { visMs += n - visSince; visSince = 0; }
+    uz('czas', `${location.pathname.replace(/^.*KsiegiWieczyste/, '') || '/'}: otwarta ${Math.round((n - pageT0) / 1000)} s, widoczna ${Math.round(visMs / 1000)} s`);
+    flushLog();
+  });
+
   const autoOn = () => GM_getValue('kw_auto', true) !== false;
   $('ekw-auto').checked = autoOn();
   $('ekw-auto').onchange = (e) => { GM_setValue('kw_auto', e.target.checked); say(e.target.checked ? 'Automat włączony.' : 'Automat wyłączony.'); };
