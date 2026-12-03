@@ -59,3 +59,6 @@ begin
   get diagnostics n = row_count;
   return n;
 end $$;
+
+-- licznik „zsynchronizowane (aktualna treść)” w panelu – jak kw_ksiegi_kompletne_idx z 005_wydajnosc_listy.sql
+create index if not exists kw_ksiegi_kompletne_aktualne_idx on public.kw_ksiegi (org_id) where status = 'kompletne_aktualne';
