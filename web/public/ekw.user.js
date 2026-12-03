@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.17.3
+// @version      5.18.1
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -151,6 +151,7 @@
     <b>EKW → baza</b> <span style="font-size:11px;color:#666">v${(typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '?'}</span> <a href="#" id="ekw-min" style="float:right">_</a>
     <div id="ekw-body">
       <div id="ekw-last" style="margin:4px 0"></div>
+      <div id="ekw-next" style="margin:2px 0;font-size:12px;color:#0a3d6b;font-weight:bold"></div>
       <div id="ekw-auth" style="display:none">
         <div style="font-size:12px;margin-bottom:4px">Wpisz kod parowania z aplikacji (zakładka „Połącz skrypt z EKW”).</div>
         <input id="ekw-code" placeholder="KOD (8 znaków)" maxlength="8" style="width:100%;box-sizing:border-box;margin:2px 0;text-transform:uppercase">
@@ -241,6 +242,20 @@
   setInterval(commitIn, 5000);
   // przy wyjściu ze strony zapisz bufor klawiszy i spróbuj wysłać (reszta poleci przy następnym załadowaniu)
   window.addEventListener('pagehide', () => { commitIn(); flushLog(); });
+
+  // Planowanie akcji z odliczaniem: pokazuje w panelu, co i za ile nastąpi.
+  let nextAct = null;
+  function schedule(label, ms, fn) {
+    const act = { t: Date.now() + ms, label };
+    nextAct = act;
+    setTimeout(() => { if (nextAct === act) nextAct = null; fn(); }, ms);
+  }
+  const fmtLeft = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return s >= 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} min` : `${s} s`; };
+  setInterval(() => {
+    const el = $('ekw-next'); if (!el) return;
+    if (nextAct && nextAct.t > Date.now() - 1500) el.textContent = `⏱ ${nextAct.label} za ${fmtLeft(nextAct.t - Date.now())}`;
+    else el.textContent = '';
+  }, 250);
 
   const autoOn = () => GM_getValue('kw_auto', true) !== false;
   $('ekw-auto').checked = autoOn();
@@ -349,9 +364,9 @@
   // ===== Bezpieczniki obciążenia: limity, przerwy i zatrzymanie przy problemach =====
   const LIM = {
     perDay: 300,            // max ksiąg rozpoczętych w ciągu doby
-    breakEvery: 25,         // co tyle ksiąg – dłuższa przerwa
-    breakMs: [5 * 60e3, 12 * 60e3],
-    gapMs: [8e3, 25e3],     // min. odstęp między kolejnymi księgami
+    breakEvery: 10,         // co tyle ksiąg – dłuższa przerwa
+    breakMs: [3 * 60e3, 6 * 60e3],
+    gapMs: [30e3, 90e3],    // min. odstęp między kolejnymi księgami
     maxStreak: 3,           // tyle ksiąg pod rząd bez zapisu = stop
   };
   const rnd = ([a, b]) => a + Math.random() * (b - a);
@@ -376,11 +391,11 @@
     const day = new Date().toISOString().slice(0, 10);
     let st; try { st = JSON.parse(GM_getValue('kw_stats', '{}')); } catch { st = {}; }
     if (st.day !== day) st = { day, n: 0, sinceBreak: 0, last: 0, pauseUntil: 0 };
-    if (st.pauseUntil > now) { logEv('pauza', `trwa, jeszcze ${fmtMin(st.pauseUntil - now)}`); say(`Przerwa – wznowienie za ${fmtMin(st.pauseUntil - now)}.`); setTimeout(autoNext, st.pauseUntil - now + 500); return false; }
+    if (st.pauseUntil > now) { logEv('pauza', `trwa, jeszcze ${fmtMin(st.pauseUntil - now)}`); say(`Przerwa – wznowienie za ${fmtMin(st.pauseUntil - now)}.`); schedule('wznowienie po przerwie', st.pauseUntil - now + 500, autoNext); return false; }
     if (st.n >= LIM.perDay) { logEv('limit', `dzienny limit ${LIM.perDay}`); stopAuto(`Dzienny limit ${LIM.perDay} ksiąg osiągnięty – Automat wyłączony do jutra.`); return false; }
     if ((GM_getValue('kw_streak', 0) || 0) >= LIM.maxStreak) { stopAuto(`${LIM.maxStreak} księgi pod rząd bez zapisu – Automat wyłączony. Sprawdź ręcznie.`); return false; }
     const gap = st.last + rnd(LIM.gapMs) - now;
-    if (gap > 0) { logEv('odstep', `czekam ${Math.ceil(gap / 1000)} s`); setTimeout(autoNext, gap); say(`Odstęp między księgami – ${Math.ceil(gap / 1000)} s.`); return false; }
+    if (gap > 0) { logEv('odstep', `czekam ${Math.ceil(gap / 1000)} s`); schedule('następna księga', gap, autoNext); say(`Odstęp między księgami – ${Math.ceil(gap / 1000)} s.`); return false; }
     st.n++; st.sinceBreak++; st.last = now;
     if (st.sinceBreak >= LIM.breakEvery) { st.sinceBreak = 0; st.pauseUntil = now + rnd(LIM.breakMs); logEv('pauza', `start przerwy ${fmtMin(st.pauseUntil - now)}`); }
     GM_setValue('kw_stats', JSON.stringify(st));
@@ -416,13 +431,13 @@
   setInterval(flushLog, 60 * 1000);
   flushLog();
 
-  // Losowe opóźnienie imitujące człowieka: ~0,8–2,6 s (rozkład zbliżony do dzwonowego), czasem dłuższa „chwila zastanowienia”.
+  // Losowe opóźnienie między krokami: ~4–10 s (rozkład zbliżony do dzwonowego), czasem dłuższa „chwila zastanowienia”.
   const humanDelay = () => {
-    let ms = 800 + (Math.random() + Math.random()) * 900;
-    if (Math.random() < 0.12) ms += 1500 + Math.random() * 3000;
+    let ms = 4000 + (Math.random() + Math.random()) * 3000;          // ~4–10 s między krokami
+    if (Math.random() < 0.1) ms += 5000 + Math.random() * 10000;     // czasem dłuższa „chwila zastanowienia” (+5–15 s)
     return Math.round(ms);
   };
-  const clickLater = (el) => { if (!autoOn()) return; const ms = humanDelay(); logEv('klik', `${(el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 40)} za ${ms} ms`); setTimeout(() => el.click(), ms); };
+  const clickLater = (el) => { if (!autoOn()) return; const ms = humanDelay(); logEv('klik', `${(el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 40)} za ${ms} ms`); schedule('klik: ' + (el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 30), ms, () => el.click()); };
   const DZ_ORDER = ['Dział I-O', 'Dział I-Sp', 'Dział II', 'Dział III', 'Dział IV'];
   // następna dostępna zakładka działu po bieżącym (pomija brakujące); null = to był ostatni
   const nextDzial = (cur) => {
