@@ -8,6 +8,16 @@ const EKW_URL = 'https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/wys
 const NUM_RE = /^[A-Z0-9]{4}\/\d{8}\/\d$/;
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
+type SortKey = 'numer' | 'priorytet' | 'kolejnosc' | 'pobrano_at' | 'wlasciciel' | 'polozenie';
+const SORTS: Record<SortKey, string> = {
+  numer: 'Numer KW', priorytet: 'Priorytet', kolejnosc: 'Kolejność pobierania',
+  pobrano_at: 'Data synchronizacji', wlasciciel: 'Właściciel', polozenie: 'Położenie',
+};
+const STATUSY: [string, string][] = [
+  ['kompletne', '✅ zsynchronizowana'], ['kompletne_aktualne', '☑️ zsynchronizowana (aktualna)'],
+  ['czesciowe', '🟡 częściowo'], ['do_pobrania', '⬜ brak danych'], ['nie_znaleziona', '🚫 nie odnaleziona w EKW'],
+];
+
 type Org = { id: string; name: string; role: string };
 type Kw = {
   org_id: string; numer: string; etykieta: string | null; typ: string | null; wydzial: string | null;
@@ -90,6 +100,24 @@ function Dashboard({ session }: { session: Session }) {
   }, [uid]);
 
   const [q, setQ] = useState('');
+  const [fStatus, setFStatus] = useState('');
+  const [fPrio, setFPrio] = useState('');
+  const [fLokal, setFLokal] = useState('');
+  const [sortKey, setSortKey] = useState<SortKey>('numer');
+  const [sortAsc, setSortAsc] = useState(true);
+  useEffect(() => {
+    try {
+      const v = JSON.parse(localStorage.getItem('kw_widok') || '{}');
+      if (typeof v.fStatus === 'string') setFStatus(v.fStatus);
+      if (typeof v.fPrio === 'string') setFPrio(v.fPrio);
+      if (typeof v.fLokal === 'string') setFLokal(v.fLokal);
+      if (v.sortKey in SORTS) setSortKey(v.sortKey);
+      if (typeof v.sortAsc === 'boolean') setSortAsc(v.sortAsc);
+    } catch {}
+  }, []);
+  useEffect(() => {
+    try { localStorage.setItem('kw_widok', JSON.stringify({ fStatus, fPrio, fLokal, sortKey, sortAsc })); } catch {}
+  }, [fStatus, fPrio, fLokal, sortKey, sortAsc]);
   const [qd, setQd] = useState('');
   const [page, setPage] = useState(0);
   const [total, setTotal] = useState(0);
@@ -102,13 +130,22 @@ function Dashboard({ session }: { session: Session }) {
       .select('org_id,numer,etykieta,typ,wydzial,data_zapisania,data_zamkniecia,polozenie,wlasciciel,status,priorytet,kw_lokalu,budynek_kw,pobrano_at,poprzednie', { count: 'exact' })
       .eq('org_id', orgId);
     if (t) qy = qy.or(`numer.ilike.%${t}%,wlasciciel.ilike.%${t}%,polozenie.ilike.%${t}%,wydzial.ilike.%${t}%`);
-    const { data, error, count } = await qy.order('numer').range(page * PAGE, page * PAGE + PAGE - 1);
+    if (fStatus) qy = qy.eq('status', fStatus);
+    if (fPrio === 'tak') qy = qy.not('priorytet', 'is', null);
+    if (fPrio === 'nie') qy = qy.is('priorytet', null);
+    if (fLokal === 'tak') qy = qy.eq('kw_lokalu', true);
+    if (fLokal === 'nie') qy = qy.eq('kw_lokalu', false);
+    // sortowanie po kolumnach tekstowych / dacie ma sens (i jest szybkie) tylko dla pobranych ksiąg
+    if (sortKey === 'wlasciciel' || sortKey === 'polozenie' || sortKey === 'pobrano_at') qy = qy.not('pobrano_at', 'is', null);
+    qy = qy.order(sortKey, { ascending: sortAsc, nullsFirst: false });
+    if (sortKey !== 'numer') qy = qy.order('numer', { ascending: true });
+    const { data, error, count } = await qy.range(page * PAGE, page * PAGE + PAGE - 1);
     if (error) say(error.message, false); else { setKws(data as unknown as Kw[]); setTotal(count || 0); }
     const r = await supabase.from('kw_ksiegi').select('numer', { count: 'exact', head: true }).eq('org_id', orgId).eq('status', 'kompletne');
     setOk(r.count || 0);
     const ra = await supabase.from('kw_ksiegi').select('numer', { count: 'exact', head: true }).eq('org_id', orgId).eq('status', 'kompletne_aktualne');
     setOkA(ra.count || 0);
-  }, [orgId, page, qd]);
+  }, [orgId, page, qd, fStatus, fPrio, fLokal, sortKey, sortAsc]);
 
   async function otworz(k: Kw) {
     const { data, error } = await supabase.from('kw_ksiegi').select('*').eq('org_id', k.org_id).eq('numer', k.numer).single();
@@ -119,14 +156,20 @@ function Dashboard({ session }: { session: Session }) {
   useEffect(() => { supabase.rpc('kw_my_access').then(({ data }) => data && setAccess(data)); }, [uid]);
   useEffect(() => { const t = setTimeout(() => { setQd(q); setPage(0); }, 300); return () => clearTimeout(t); }, [q]);
   useEffect(() => { setPage(0); setQ(''); setQd(''); setSel(null); }, [orgId]);
+  useEffect(() => { setPage(0); }, [fStatus, fPrio, fLokal, sortKey, sortAsc]);
   useEffect(() => { loadKws(); const t = setInterval(loadKws, 20000); return () => clearInterval(t); }, [loadKws]);
 
   const org = useMemo(() => orgs.find((o) => o.id === orgId), [orgs, orgId]);
   const grouped = useMemo(() => {
     const m = new Map<string, Kw[]>();
+    if (sortKey !== 'numer') return [['', kws]] as [string, Kw[]][];   // przy innym sortowaniu – jedna płaska lista
     for (const k of kws) { const c = k.numer.split('/')[0]; if (!m.has(c)) m.set(c, []); m.get(c)!.push(k); }
-    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([c, l]) => [c, l.sort((x, y) => x.numer.localeCompare(y.numer))] as [string, Kw[]]);
-  }, [kws]);
+    const dir = sortAsc ? 1 : -1;
+    return [...m.entries()].sort((a, b) => dir * a[0].localeCompare(b[0])).map(([c, l]) => [c, l.sort((x, y) => dir * x.numer.localeCompare(y.numer))] as [string, Kw[]]);
+  }, [kws, sortKey, sortAsc]);
+  const filtrAktywny = !!(qd || fStatus || fPrio || fLokal);
+  const sortuj = (k: SortKey) => { if (k === sortKey) setSortAsc((a) => !a); else { setSortKey(k); setSortAsc(true); } };
+  const strzalka = (k: SortKey) => (k === sortKey ? (sortAsc ? ' ▲' : ' ▼') : '');
   const pages = Math.max(1, Math.ceil(total / PAGE));
 
   return (
@@ -148,7 +191,7 @@ function Dashboard({ session }: { session: Session }) {
             <h2>Księgi wieczyste – {org.name}</h2>
             <p className="muted">
               Masz dostęp do tego wspólnego projektu jako {org.role === 'owner' ? 'właściciel' : 'członek'}.
-              Zsynchronizowane (zupełna treść): {okN.toLocaleString('pl-PL')}{okA ? `, (aktualna treść): ${okA.toLocaleString('pl-PL')}` : ''} z {(qd ? '…' : total.toLocaleString('pl-PL'))}{qd ? ` (wyników dla filtra: ${total.toLocaleString('pl-PL')})` : ''}.
+              Zsynchronizowane (zupełna treść): {okN.toLocaleString('pl-PL')}{okA ? `, (aktualna treść): ${okA.toLocaleString('pl-PL')}` : ''} z {(filtrAktywny ? '…' : total.toLocaleString('pl-PL'))}{filtrAktywny ? ` (wyników dla filtra: ${total.toLocaleString('pl-PL')})` : ''}.
             </p>
             <button onClick={async () => {
               const { data, error } = await supabase.rpc('kw_oznacz_do_odswiezenia', { p_org: orgId });
@@ -156,12 +199,40 @@ function Dashboard({ session }: { session: Session }) {
             }}>Odśwież wszystkie</button>
             <a href={EKW_URL} target="_blank" rel="noreferrer"><button className="sec">Otwórz EKW (pobierz niezsynchronizowane)</button></a>
             <input style={{ marginTop: 10 }} placeholder="Szukaj: numer, właściciel, położenie, wydział…" value={q} onChange={(e) => setQ(e.target.value)} />
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8, alignItems: 'center' }}>
+              <select style={{ width: 'auto' }} value={fStatus} onChange={(e) => setFStatus(e.target.value)} title="Status">
+                <option value="">Status: wszystkie</option>
+                {STATUSY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+              <select style={{ width: 'auto' }} value={fPrio} onChange={(e) => setFPrio(e.target.value)} title="Lista priorytetowa">
+                <option value="">Priorytet: wszystkie</option>
+                <option value="tak">⭐ tylko priorytetowe</option>
+                <option value="nie">bez priorytetu</option>
+              </select>
+              <select style={{ width: 'auto' }} value={fLokal} onChange={(e) => setFLokal(e.target.value)} title="KW lokali">
+                <option value="">Lokale: wszystkie</option>
+                <option value="nie">bez KW lokali</option>
+                <option value="tak">🏢 tylko KW lokali</option>
+              </select>
+              <select style={{ width: 'auto' }} value={sortKey} onChange={(e) => { setSortKey(e.target.value as SortKey); setSortAsc(true); }} title="Sortowanie">
+                {(Object.keys(SORTS) as SortKey[]).map((k) => <option key={k} value={k}>Sortuj: {SORTS[k]}</option>)}
+              </select>
+              <button className="sec" onClick={() => setSortAsc((a) => !a)} title="Kierunek sortowania">{sortAsc ? '▲ rosnąco' : '▼ malejąco'}</button>
+              {(fStatus || fPrio || fLokal || q) && <button className="sec" onClick={() => { setFStatus(''); setFPrio(''); setFLokal(''); setQ(''); }}>Wyczyść filtry</button>}
+            </div>
+            {(sortKey === 'wlasciciel' || sortKey === 'polozenie' || sortKey === 'pobrano_at') && <p className="muted" style={{ margin: '6px 0 0' }}>Sortowanie po tej kolumnie pokazuje tylko księgi, które mają już pobrane dane.</p>}
             <table style={{ marginTop: 10 }}>
-              <thead><tr><th>Numer KW</th><th>Właściciel</th><th>Położenie</th><th>Status</th><th>Synchronizacja</th></tr></thead>
+              <thead><tr>
+                <th style={{ cursor: 'pointer' }} onClick={() => sortuj('numer')}>Numer KW{strzalka('numer')}</th>
+                <th style={{ cursor: 'pointer' }} onClick={() => sortuj('wlasciciel')}>Właściciel{strzalka('wlasciciel')}</th>
+                <th style={{ cursor: 'pointer' }} onClick={() => sortuj('polozenie')}>Położenie{strzalka('polozenie')}</th>
+                <th style={{ cursor: 'pointer' }} onClick={() => sortuj('kolejnosc')}>Status{strzalka('kolejnosc')}</th>
+                <th style={{ cursor: 'pointer' }} onClick={() => sortuj('pobrano_at')}>Synchronizacja{strzalka('pobrano_at')}</th>
+              </tr></thead>
               <tbody>
                 {grouped.map(([kod, list]) => (
                   <Fragment key={kod}>
-                    <tr><td colSpan={5} style={{ background: '#eef3f8', fontWeight: 600 }}>{kod} – {nazwaSadu(kod) || 'wydział'} ({list.length})</td></tr>
+                    {kod && <tr><td colSpan={5} style={{ background: '#eef3f8', fontWeight: 600 }}>{kod} – {nazwaSadu(kod) || 'wydział'} ({list.length})</td></tr>}
                     {list.map((k) => (
                       <tr key={k.numer} className="row" onClick={() => otworz(k)}>
                         <td>{k.priorytet != null && <span title={`Priorytet #${k.priorytet}`}>⭐ </span>}{k.kw_lokalu && <span className="warn" title={k.budynek_kw ? `KW lokalu w budynku ${k.budynek_kw} – najniższy priorytet` : 'KW lokalu – najniższy priorytet'}>🏢 lokal </span>}{k.numer}</td><td>{k.wlasciciel || ''}</td><td>{k.polozenie || ''}</td>
@@ -171,7 +242,7 @@ function Dashboard({ session }: { session: Session }) {
                     ))}
                   </Fragment>
                 ))}
-                {!kws.length && <tr><td colSpan={5} className="muted">{qd ? 'Brak wyników.' : 'Brak ksiąg – dodaj je poniżej.'}</td></tr>}
+                {!kws.length && <tr><td colSpan={5} className="muted">{filtrAktywny ? 'Brak wyników.' : 'Brak ksiąg – dodaj je poniżej.'}</td></tr>}
               </tbody>
             </table>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>
