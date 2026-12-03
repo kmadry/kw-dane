@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.18.1
+// @version      5.18.2
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -377,7 +377,7 @@
   const pageProblem = () => {
     const txt = document.body.innerText || '';
     if (document.querySelector('iframe[src*="_Incapsula_Resource"]')) return 'block';   // WAF Incapsula: komunikat siedzi w iframe, więc nie ma go w innerText
-    if (/zbyt wiele (żądań|zapytań)|too many requests|dostęp.{0,40}zablokowan|zablokowan.{0,40}dostęp|access denied|403 forbidden|your support id|request unsuccessful|incapsula incident|(http|error|status)\s*(code)?:?\s*(429|403)\b/i.test(txt)) return 'block';
+    if (/zbyt wiele (żądań|zapytań)|too many requests|dostęp.{0,40}zablokowan|zablokowan.{0,40}dostęp|access denied|403 forbidden|your (bot )?support id|bot support id|request rejected|the requested url was rejected|request unsuccessful|incapsula incident|(http|error|status)\s*(code)?:?\s*(429|403)\b/i.test(txt)) return 'block';
     if (document.querySelector('[id*=captcha i],[name*=captcha i],img[src*=captcha i]') && /kod z obrazka|captcha/i.test(txt)) return 'captcha';
     return null;
   };
@@ -424,7 +424,12 @@
   // ----- start: stan, auto-odświeżanie, zapis oglądanej strony -----
   showState();
   logEv('strona', location.pathname.replace(/^.*KsiegiWieczyste/, '') || '/');
-  { const pr = pageProblem(); if (pr) logEv(pr === 'block' ? 'blokada' : 'captcha', 'wykryte przy wczytaniu strony'); }
+  { const pr = pageProblem();
+    if (pr) {
+      const id = ((document.body.innerText || '').match(/support id[^0-9]{0,12}(\d{8,})/i) || [])[1];
+      logEv(pr === 'block' ? 'blokada' : 'captcha', 'wykryte przy wczytaniu strony' + (id ? ' (support ID ' + id + ')' : ''));
+      if (pr === 'block' && autoOn()) stopAuto('Serwer EKW zablokował dostęp' + (id ? ' (ID ' + id + ')' : '') + ' – Automat wyłączony. Odczekaj, wyczyść dane przeglądarki i wznów ręcznie.');
+    } }
   if (getSession()) refresh(true);
   autoNext();
   setInterval(() => refresh(true), 3 * 60 * 1000);
