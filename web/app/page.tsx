@@ -12,7 +12,7 @@ type Org = { id: string; name: string; role: string };
 type Kw = {
   org_id: string; numer: string; etykieta: string | null; typ: string | null; wydzial: string | null;
   data_zapisania: string | null; data_zamkniecia: string | null;
-  polozenie: string | null; wlasciciel: string | null; dzialy?: Record<string, string>; status: string;
+  polozenie: string | null; wlasciciel: string | null; dzialy?: Record<string, string>; status: string; priorytet?: number | null;
   pobrano_at: string | null; poprzednie: any;
 };
 
@@ -99,7 +99,7 @@ function Dashboard({ session }: { session: Session }) {
     if (!orgId) { setKws([]); setTotal(0); setOk(0); setOkA(0); return; }
     const t = qd.replace(/[,()%*\\]/g, ' ').trim();
     let qy = supabase.from('kw_ksiegi')
-      .select('org_id,numer,etykieta,typ,wydzial,data_zapisania,data_zamkniecia,polozenie,wlasciciel,status,pobrano_at,poprzednie', { count: 'exact' })
+      .select('org_id,numer,etykieta,typ,wydzial,data_zapisania,data_zamkniecia,polozenie,wlasciciel,status,priorytet,pobrano_at,poprzednie', { count: 'exact' })
       .eq('org_id', orgId);
     if (t) qy = qy.or(`numer.ilike.%${t}%,wlasciciel.ilike.%${t}%,polozenie.ilike.%${t}%,wydzial.ilike.%${t}%`);
     const { data, error, count } = await qy.order('numer').range(page * PAGE, page * PAGE + PAGE - 1);
@@ -164,7 +164,7 @@ function Dashboard({ session }: { session: Session }) {
                     <tr><td colSpan={5} style={{ background: '#eef3f8', fontWeight: 600 }}>{kod} – {nazwaSadu(kod) || 'wydział'} ({list.length})</td></tr>
                     {list.map((k) => (
                       <tr key={k.numer} className="row" onClick={() => otworz(k)}>
-                        <td>{k.numer}</td><td>{k.wlasciciel || ''}</td><td>{k.polozenie || ''}</td>
+                        <td>{k.priorytet != null && <span title={`Priorytet #${k.priorytet}`}>⭐ </span>}{k.numer}</td><td>{k.wlasciciel || ''}</td><td>{k.polozenie || ''}</td>
                         <td>{statusLabel(k.status)}</td>
                         <td>{k.pobrano_at ? fmt(k.pobrano_at) : <span className="no">brak danych</span>}</td>
                       </tr>
@@ -184,6 +184,7 @@ function Dashboard({ session }: { session: Session }) {
           </div>
 
           {sel && <Detail kw={sel} close={() => setSel(null)} reload={loadKws} say={say} />}
+          <PriorityList orgId={orgId} reload={loadKws} say={say} />
           <AddKw orgId={orgId} uid={uid} reload={loadKws} say={say} />
         </>
       )}
@@ -229,6 +230,31 @@ function OrgPanel({ orgs, orgId, setOrgId, org, reload, say, canCreate }: any) {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+function PriorityList({ orgId, reload, say }: any) {
+  const [txt, setTxt] = useState('');
+  const [cnt, setCnt] = useState<number | null>(null);
+  useEffect(() => {
+    supabase.from('kw_ksiegi').select('numer', { count: 'exact', head: true }).eq('org_id', orgId).not('priorytet', 'is', null)
+      .then(({ count }) => setCnt(count || 0));
+  }, [orgId, reload]);
+  async function zapisz() {
+    const nums = txt.split(/[\s,;]+/).filter((x) => /\d/.test(x));
+    if (nums.length && !window.confirm(`Zastąpić listę priorytetową (${nums.length} pozycji w kolejności wpisania)?`)) return;
+    const { data, error } = await supabase.rpc('kw_ustaw_priorytet', { p_org: orgId, p_numery: nums });
+    if (error) { say(error.message, false); return; }
+    say(`Lista priorytetowa: ${data} ksiąg (z ${nums.length} podanych numerów).`);
+    setTxt(''); reload();
+  }
+  return (
+    <div className="card">
+      <h3>⭐ Lista priorytetowa {cnt != null && <span className="muted">({cnt} ksiąg)</span>}</h3>
+      <div className="muted">Wklej numery (same środkowe, np. 1645, albo pełne PO1P/00001645/4) – po spacji, przecinku lub w nowych liniach. Kolejność = kolejność pobierania; zastępuje poprzednią listę. Pusta lista czyści priorytety.</div>
+      <textarea rows={5} style={{ width: '100%', boxSizing: 'border-box', marginTop: 6 }} value={txt} onChange={(e) => setTxt(e.target.value)} placeholder="1645 250446 112739 …" />
+      <button onClick={zapisz}>Zapisz listę priorytetową</button>
     </div>
   );
 }
