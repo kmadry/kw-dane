@@ -12,7 +12,7 @@ type Org = { id: string; name: string; role: string };
 type Kw = {
   org_id: string; numer: string; etykieta: string | null; typ: string | null; wydzial: string | null;
   data_zapisania: string | null; data_zamkniecia: string | null;
-  polozenie: string | null; wlasciciel: string | null; dzialy?: Record<string, string>; status: string; priorytet?: number | null;
+  polozenie: string | null; wlasciciel: string | null; dzialy?: Record<string, string>; status: string; priorytet?: number | null; kw_lokalu?: boolean; budynek_kw?: string | null;
   pobrano_at: string | null; poprzednie: any;
 };
 
@@ -99,7 +99,7 @@ function Dashboard({ session }: { session: Session }) {
     if (!orgId) { setKws([]); setTotal(0); setOk(0); setOkA(0); return; }
     const t = qd.replace(/[,()%*\\]/g, ' ').trim();
     let qy = supabase.from('kw_ksiegi')
-      .select('org_id,numer,etykieta,typ,wydzial,data_zapisania,data_zamkniecia,polozenie,wlasciciel,status,priorytet,pobrano_at,poprzednie', { count: 'exact' })
+      .select('org_id,numer,etykieta,typ,wydzial,data_zapisania,data_zamkniecia,polozenie,wlasciciel,status,priorytet,kw_lokalu,budynek_kw,pobrano_at,poprzednie', { count: 'exact' })
       .eq('org_id', orgId);
     if (t) qy = qy.or(`numer.ilike.%${t}%,wlasciciel.ilike.%${t}%,polozenie.ilike.%${t}%,wydzial.ilike.%${t}%`);
     const { data, error, count } = await qy.order('numer').range(page * PAGE, page * PAGE + PAGE - 1);
@@ -164,7 +164,7 @@ function Dashboard({ session }: { session: Session }) {
                     <tr><td colSpan={5} style={{ background: '#eef3f8', fontWeight: 600 }}>{kod} – {nazwaSadu(kod) || 'wydział'} ({list.length})</td></tr>
                     {list.map((k) => (
                       <tr key={k.numer} className="row" onClick={() => otworz(k)}>
-                        <td>{k.priorytet != null && <span title={`Priorytet #${k.priorytet}`}>⭐ </span>}{k.numer}</td><td>{k.wlasciciel || ''}</td><td>{k.polozenie || ''}</td>
+                        <td>{k.priorytet != null && <span title={`Priorytet #${k.priorytet}`}>⭐ </span>}{k.kw_lokalu && <span title={k.budynek_kw ? `KW lokalu w budynku ${k.budynek_kw} – najniższy priorytet` : 'KW lokalu – najniższy priorytet'}>🏢 </span>}{k.numer}</td><td>{k.wlasciciel || ''}</td><td>{k.polozenie || ''}</td>
                         <td>{statusLabel(k.status)}</td>
                         <td>{k.pobrano_at ? fmt(k.pobrano_at) : <span className="no">brak danych</span>}</td>
                       </tr>

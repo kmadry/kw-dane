@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.17.1
+// @version      5.17.2
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -288,7 +288,7 @@
   async function refresh(quiet) {
     if (!getSession()) return;
     try {
-      const rows = await api('GET', '/rest/v1/kw_ksiegi?select=numer,priorytet&status=not.in.(kompletne,nie_znaleziona)&order=priorytet.asc.nullslast,created_at.asc,numer.asc');
+      const rows = await api('GET', '/rest/v1/kw_ksiegi?select=numer,priorytet&status=not.in.(kompletne,nie_znaleziona)&order=priorytet.asc.nullslast,kw_lokalu.asc,created_at.asc,numer.asc');
       setQueue([...new Set(rows.map((r) => r.numer))]);
       GM_setValue('kw_prio', JSON.stringify([...new Set(rows.filter((r) => r.priorytet != null).map((r) => r.numer))]));
       renderQueue();
