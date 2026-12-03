@@ -164,7 +164,7 @@ function Dashboard({ session }: { session: Session }) {
                     <tr><td colSpan={5} style={{ background: '#eef3f8', fontWeight: 600 }}>{kod} – {nazwaSadu(kod) || 'wydział'} ({list.length})</td></tr>
                     {list.map((k) => (
                       <tr key={k.numer} className="row" onClick={() => otworz(k)}>
-                        <td>{k.priorytet != null && <span title={`Priorytet #${k.priorytet}`}>⭐ </span>}{k.kw_lokalu && <span title={k.budynek_kw ? `KW lokalu w budynku ${k.budynek_kw} – najniższy priorytet` : 'KW lokalu – najniższy priorytet'}>🏢 </span>}{k.numer}</td><td>{k.wlasciciel || ''}</td><td>{k.polozenie || ''}</td>
+                        <td>{k.priorytet != null && <span title={`Priorytet #${k.priorytet}`}>⭐ </span>}{k.kw_lokalu && <span className="warn" title={k.budynek_kw ? `KW lokalu w budynku ${k.budynek_kw} – najniższy priorytet` : 'KW lokalu – najniższy priorytet'}>🏢 lokal </span>}{k.numer}</td><td>{k.wlasciciel || ''}</td><td>{k.polozenie || ''}</td>
                         <td>{statusLabel(k.status)}</td>
                         <td>{k.pobrano_at ? fmt(k.pobrano_at) : <span className="no">brak danych</span>}</td>
                       </tr>
