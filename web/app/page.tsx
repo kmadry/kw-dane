@@ -20,6 +20,7 @@ const PAGE = 50;
 const fmt = (iso: string | null) => (iso ? new Date(iso).toLocaleString('pl-PL') : '');
 const statusLabel = (s: string) =>
   s === 'kompletne' ? <span className="ok">✅ zsynchronizowana</span>
+  : s === 'kompletne_aktualne' ? <span className="warn" title="Pobrane z aktualnej treści KW – czeka na pobranie zupełnej">☑️ zsynchronizowana (aktualna)</span>
   : s === 'nie_znaleziona' ? <span className="no">🚫 nie odnaleziona w EKW</span>
   : s === 'czesciowe' ? <span className="warn">🟡 częściowo</span>
   : <span className="no">⬜ brak danych</span>;
@@ -93,8 +94,9 @@ function Dashboard({ session }: { session: Session }) {
   const [page, setPage] = useState(0);
   const [total, setTotal] = useState(0);
   const [okN, setOk] = useState(0);
+  const [okA, setOkA] = useState(0);
   const loadKws = useCallback(async () => {
-    if (!orgId) { setKws([]); setTotal(0); setOk(0); return; }
+    if (!orgId) { setKws([]); setTotal(0); setOk(0); setOkA(0); return; }
     const t = qd.replace(/[,()%*\\]/g, ' ').trim();
     let qy = supabase.from('kw_ksiegi')
       .select('org_id,numer,etykieta,typ,wydzial,data_zapisania,data_zamkniecia,polozenie,wlasciciel,status,pobrano_at,poprzednie', { count: 'exact' })
@@ -104,6 +106,8 @@ function Dashboard({ session }: { session: Session }) {
     if (error) say(error.message, false); else { setKws(data as unknown as Kw[]); setTotal(count || 0); }
     const r = await supabase.from('kw_ksiegi').select('numer', { count: 'exact', head: true }).eq('org_id', orgId).eq('status', 'kompletne');
     setOk(r.count || 0);
+    const ra = await supabase.from('kw_ksiegi').select('numer', { count: 'exact', head: true }).eq('org_id', orgId).eq('status', 'kompletne_aktualne');
+    setOkA(ra.count || 0);
   }, [orgId, page, qd]);
 
   async function otworz(k: Kw) {
@@ -144,7 +148,7 @@ function Dashboard({ session }: { session: Session }) {
             <h2>Księgi wieczyste – {org.name}</h2>
             <p className="muted">
               Masz dostęp do tego wspólnego projektu jako {org.role === 'owner' ? 'właściciel' : 'członek'}.
-              Zsynchronizowane: {okN.toLocaleString('pl-PL')} z {(qd ? '…' : total.toLocaleString('pl-PL'))}{qd ? ` (wyników dla filtra: ${total.toLocaleString('pl-PL')})` : ''}.
+              Zsynchronizowane (zupełna treść): {okN.toLocaleString('pl-PL')}{okA ? `, (aktualna treść): ${okA.toLocaleString('pl-PL')}` : ''} z {(qd ? '…' : total.toLocaleString('pl-PL'))}{qd ? ` (wyników dla filtra: ${total.toLocaleString('pl-PL')})` : ''}.
             </p>
             <button onClick={async () => {
               const { data, error } = await supabase.rpc('kw_oznacz_do_odswiezenia', { p_org: orgId });
@@ -316,7 +320,7 @@ function AddKw({ orgId, uid, reload, say }: any) {
   );
 }
 
-const DZIALY = ['Dział I-O', 'Dział I-Sp', 'Dział II', 'Dział III', 'Dział IV'];
+const DZIALY = ['Okładka', 'Dział I-O', 'Dział I-Sp', 'Dział II', 'Dział III', 'Dział IV'];
 function parseRows(v: string): string[][] | null {
   try { const j = JSON.parse(v); if (j && j.v === 2 && Array.isArray(j.rows)) return j.rows; } catch { /* stary format: zwykły tekst */ }
   return null;
