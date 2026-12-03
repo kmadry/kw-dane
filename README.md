@@ -20,3 +20,6 @@ Do repo nie commituj haseł ani kluczy `service_role`.
 - Baza: Supabase (tabele `kw_organizations`, `kw_org_members`, `kw_ksiegi`, `kw_pairings`; RLS po członkostwie w organizacji).
 - Funkcja brzegowa `kw-pair` wymienia jednorazowy kod z aplikacji na sesję użytkownika dla skryptu.
 - Aplikacja www na Vercelu: katalog główny `web/`. Zmienne (opcjonalne, domyślnie wartości publiczne w kodzie): `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_KEY`.
+
+## Panel (ekrany)
+`/` Przegląd · `/ksiegi` · `/priorytety` · `/dziennik` · `/skrypt` · `/ustawienia`. Ustawienia automatu, wyglądu i zapisane widoki są w tabeli `kw_ustawienia` (per organizacja; migracja `supabase/010`). Skrypt czyta je przez RPC `kw_ustawienia_skryptu` i przycina do twardych granic. Pliki `web/public/tools/*` to kopie `tools/*` (utrzymuj zgodne).

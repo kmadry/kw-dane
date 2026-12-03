@@ -50,8 +50,8 @@ export function Detail({ orgId, numer, close, reload, say }: { orgId: string; nu
   const d: Record<string, string> = kw?.dzialy || {};
   const dz = [...DZIALY.filter((k) => d[k]), ...Object.keys(d).filter((k) => !DZIALY.includes(k))];
   const prev = kw?.poprzednie;
-  const zmiany = prev ? POLA.filter(([k]) => (prev[k] || '') !== (kw[k] || '')) : [];
-  const zmDz = prev?.dzialy ? Object.keys({ ...prev.dzialy, ...d }).filter((k) => (prev.dzialy[k] || '') !== (d[k] || '')) : [];
+  const zmiany = prev ? POLA.filter(([k]) => kw[k] && (prev[k] || '') !== kw[k]) : [];
+  const zmDz = prev?.dzialy ? Object.keys(d).filter((k) => d[k] && (prev.dzialy[k] || '') !== d[k]) : [];
 
   return (
     <>
@@ -94,7 +94,7 @@ export function Detail({ orgId, numer, close, reload, say }: { orgId: string; nu
               {zmiany.length || zmDz.length ? <ul style={{ margin: '8px 0 0', paddingLeft: 18 }}>
                 {zmiany.map(([k, l]) => <li key={k}>{l}: <s className="muted">{prev[k] || '—'}</s> → {kw[k] || '—'}</li>)}
                 {zmDz.map((k) => <li key={k}>{k}: treść zmieniona względem poprzedniej wersji</li>)}
-              </ul> : <p className="muted" style={{ margin: '6px 0 0' }}>Brak różnic w polach, które da się porównać.</p>}
+              </ul> : <p className="muted" style={{ margin: '6px 0 0' }}>Różnice pojawią się po ponownym pobraniu księgi.</p>}
             </div>
           )}
           <table className="ekw" style={{ marginTop: 12 }}><tbody>
