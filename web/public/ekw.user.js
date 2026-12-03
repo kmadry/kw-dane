@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.12.0
+// @version      5.13.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -28,15 +28,21 @@
     const w2 = v('kodEci'), nr2 = v('numerKw'), c2 = v('cyfraKontrolna');
     return w2 && nr2 && c2 ? `${w2}/${nr2}/${c2}` : null;
   }
-  // Struktura tabeli działu: wiersze -> komórki (sam tekst, bez HTML), żeby panel odtworzył układ jak w EKW.
+  // Struktura widoku: wiersze -> komórki (sam tekst, bez HTML), żeby panel odtworzył układ jak w EKW.
+  // Nic nie gubimy: (1) nagłówek „TREŚĆ KSIĘGI WIECZYSTEJ NR …, STAN Z DNIA …” leży poza tabelami – dodajemy go jako pierwszy wiersz;
+  // (2) `meta` niesie dla każdej komórki [klasa CSS, colspan, rowspan] (np. csMark = wartość zaznaczona/zmieniona, rowspan wiąże wiersze).
   function tableText(doc) {
-    const rows = [];
+    const rows = [], meta = [];
+    const txt = (c) => (c.innerText || c.textContent || '').replace(/[ \t\u00a0]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim();
+    const h = doc.querySelector('h2');
+    if (h && txt(h)) { rows.push([txt(h)]); meta.push([['h2', 1, 1]]); }
     doc.querySelectorAll('tr').forEach((tr) => {
       if (tr.querySelector('table')) return;
-      const cells = [...tr.children].map((c) => (c.innerText || c.textContent || '').replace(/[ \t\u00a0]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim());
-      if (cells.some(Boolean)) rows.push(cells);
+      const cells = [...tr.children];
+      const t = cells.map(txt);
+      if (t.some(Boolean)) { rows.push(t); meta.push(cells.map((c) => [c.className || '', c.colSpan || 1, c.rowSpan || 1])); }
     });
-    return JSON.stringify({ v: 2, rows });
+    return JSON.stringify({ v: 2, rows, meta });
   }
   function headerFields(doc) {
     const lines = doc.body.innerText.split('\n').map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
@@ -56,12 +62,14 @@
   function extract(doc) {
     const numer = hiddenNumer(doc);
     if (!numer) return null;
-    if (doc.querySelector('[name=przyciskWydrukZwykly],[name=przyciskWydrukZupelny]')) {
+    if (doc.querySelector('button[name=przyciskWydrukZwykly],button[name=przyciskWydrukZupelny]')) {
       const h = headerFields(doc);
       if (h.typ || h.wlasciciel) return { numer, naglowek: h };
     }
     const m = doc.body.innerText.match(/DZIAŁ\s+(I-O|I-SP|III|IV|II)\s*-/);
     if (m && DZ[m[1]]) return { numer, dzial: DZ[m[1]], tekst: tableText(doc) };
+    // widok zupełnej treści zaczyna się od okładki (bez nagłówka „DZIAŁ …”)
+    if (doc.querySelector('#nawigacja') && /OZNACZENIE KSIĘGI WIECZYSTEJ/.test(doc.body.innerText)) return { numer, dzial: 'Okładka', tekst: tableText(doc) };
     return null;
   }
   // ===== KONIEC RDZENIA =====
@@ -369,7 +377,7 @@
   // Po wejściu na stronę księgi (z przyciskami) klika sam „Przeglądanie zupełnej treści KW” – dopiero po zapisie nagłówka, żeby nawigacja nie przerwała requestu.
   // (Wcześniej: #przyciskWydrukZwykly = aktualna treść.)
   const autoOpenCurrent = () => {
-    const btn = document.querySelector('#przyciskWydrukZupelny');
+    const btn = document.querySelector('button#przyciskWydrukZupelny');
     if (!btn || btn.disabled) return;
     clickLater(btn);
   };
@@ -426,7 +434,7 @@
   async function save(r) {
     if (!getSession()) { say('Widzę księgę, ale skrypt nie jest sparowany z kontem.', false); return; }
     try {
-      const st = await api('POST', '/rest/v1/rpc/kw_zapisz', { body: { p_numer: r.numer, p_naglowek: r.naglowek || null, p_dzial: r.dzial || null, p_tekst: r.tekst || null } });
+      const st = await api('POST', '/rest/v1/rpc/kw_zapisz', { body: { p_numer: r.numer, p_naglowek: r.naglowek || null, p_dzial: r.dzial || null, p_tekst: r.tekst || null, p_tryb: 'zupelna' } });
       if (st === 'nieznana') { say(`Księgi ${r.numer} nie ma na Twojej liście – dodaj ją w aplikacji www.`, false); return; }
       clearTries(r.numer);
       logEv('zapis', `${r.numer} – ${r.dzial || 'dane identyfikacyjne'} (${st})`);
