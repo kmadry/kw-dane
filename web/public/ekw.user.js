@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.19.0
+// @version      5.20.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -133,7 +133,29 @@
   const setQueue = (q) => GM_setValue('kw_queue', JSON.stringify(q));
   // priorytetowe (numery z kolejki, które mają priorytet), ręcznie wybrana księga i filtr „tylko priorytetowe”
   const getPrio = () => { try { return JSON.parse(GM_getValue('kw_prio', '[]')); } catch { return []; } };
-  const onlyPrio = () => GM_getValue('kw_only_prio', false) === true;
+  // ===== Ustawienia z panelu (tabela kw_ustawienia przez RPC kw_ustawienia_skryptu) =====
+  // Odczyt przy każdym odświeżeniu kolejki. Wartości są dodatkowo przycinane do twardych granic = stałych z 5.19.0,
+  // więc ustawienie z panelu może tylko zaostrzyć limity, nigdy ich poluzować. Brak połączenia = ostatnie znane ustawienia.
+  const CFG_DEF = { limit_dzienny: 300, przerwa_co: 10, przerwa_min_s: 180, przerwa_max_s: 360, odstep_min_s: 30, odstep_max_s: 90,
+    tylko_priorytetowe: false, okno_aktywne: false, okno_od: 8, okno_do: 20, kolejnosc_grupy: [0, 1, 2, 3, 4] };
+  const clampN = (v, lo, hi, d) => { v = Math.round(Number(v)); return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; };
+  function sanitizeCfg(c) {
+    c = c && typeof c === 'object' ? c : {};
+    const o = {
+      limit_dzienny: clampN(c.limit_dzienny, 1, 300, 300), przerwa_co: clampN(c.przerwa_co, 1, 10, 10),
+      przerwa_min_s: clampN(c.przerwa_min_s, 180, 7200, 180), przerwa_max_s: clampN(c.przerwa_max_s, 180, 7200, 360),
+      odstep_min_s: clampN(c.odstep_min_s, 30, 3600, 30), odstep_max_s: clampN(c.odstep_max_s, 30, 3600, 90),
+      tylko_priorytetowe: c.tylko_priorytetowe === true, okno_aktywne: c.okno_aktywne === true,
+      okno_od: clampN(c.okno_od, 0, 23, 8), okno_do: clampN(c.okno_do, 0, 24, 20),
+      kolejnosc_grupy: Array.isArray(c.kolejnosc_grupy) ? [...new Set(c.kolejnosc_grupy.map(Number).filter((g) => g >= 0 && g <= 4 && Number.isInteger(g)))] : [0, 1, 2, 3, 4],
+    };
+    if (o.przerwa_max_s < o.przerwa_min_s) o.przerwa_max_s = o.przerwa_min_s;
+    if (o.odstep_max_s < o.odstep_min_s) o.odstep_max_s = o.odstep_min_s;
+    if (!o.kolejnosc_grupy.length) o.kolejnosc_grupy = [0, 1, 2, 3, 4];
+    return o;
+  }
+  const getCfg = () => { try { return sanitizeCfg(JSON.parse(GM_getValue('kw_cfg', 'null')) || CFG_DEF); } catch { return sanitizeCfg(CFG_DEF); } };
+  const onlyPrio = () => getCfg().tylko_priorytetowe || GM_getValue('kw_only_prio', false) === true;
   const getPick = () => GM_getValue('kw_pick', '') || '';
   const setPick = (n) => GM_setValue('kw_pick', n || '');
   // kolejka efektywna: (opcjonalnie tylko priorytetowe), ręcznie wybrana księga zawsze na początku
@@ -427,7 +449,20 @@
   async function refresh(quiet) {
     if (!getSession()) return;
     try {
-      const rows = await api('GET', '/rest/v1/kw_ksiegi?select=numer,priorytet&status=not.in.(kompletne,nie_znaleziona)&order=kolejnosc.asc,priorytet.asc.nullslast,created_at.asc,numer.asc');
+      try { const c = await api('POST', '/rest/v1/rpc/kw_ustawienia_skryptu', { body: {} }); if (c && typeof c === 'object') GM_setValue('kw_cfg', JSON.stringify(sanitizeCfg(c))); }
+      catch (e) { logEv('ustawienie', 'nie wczytano ustawień z panelu (użyto ostatnich znanych): ' + e.message); }
+      { const pe = $('ekw-prio'); if (pe) { pe.checked = onlyPrio(); pe.disabled = getCfg().tylko_priorytetowe; pe.title = pe.disabled ? 'Wymuszone w ustawieniach panelu' : ''; } }
+      const grupy = getCfg().kolejnosc_grupy;
+      let rows;
+      if (grupy.join() === '0,1,2,3,4') {
+        rows = await api('GET', '/rest/v1/kw_ksiegi?select=numer,priorytet&status=not.in.(kompletne,nie_znaleziona)&order=kolejnosc.asc,priorytet.asc.nullslast,created_at.asc,numer.asc');
+      } else {   // własna kolejność / pominięte grupy z panelu: jedno zapytanie na grupę, w zadanej kolejności
+        rows = [];
+        for (const g of grupy) {
+          if (rows.length >= 1000) break;
+          rows.push(...await api('GET', `/rest/v1/kw_ksiegi?select=numer,priorytet&status=not.in.(kompletne,nie_znaleziona)&kolejnosc=eq.${g}&order=priorytet.asc.nullslast,created_at.asc,numer.asc&limit=1000`));
+        }
+      }
       setQueue([...new Set(rows.map((r) => r.numer))]);
       GM_setValue('kw_prio', JSON.stringify([...new Set(rows.filter((r) => r.priorytet != null).map((r) => r.numer))]));
       renderQueue();
@@ -488,12 +523,19 @@
   const clearTries = (numer) => { GM_setValue('kw_streak', 0); const t = getTries(); if (t[numer]) { delete t[numer]; GM_setValue(tryKey, JSON.stringify(t)); } };
 
   // ===== Bezpieczniki obciążenia: limity, przerwy i zatrzymanie przy problemach =====
+  // Wartości z panelu (getCfg, przycięte do granic z 5.19.0); maxStreak jest stały.
   const LIM = {
-    perDay: 300,            // max ksiąg rozpoczętych w ciągu doby
-    breakEvery: 10,         // co tyle ksiąg – dłuższa przerwa
-    breakMs: [3 * 60e3, 6 * 60e3],
-    gapMs: [30e3, 90e3],    // min. odstęp między kolejnymi księgami
+    get perDay() { return getCfg().limit_dzienny; },            // max ksiąg rozpoczętych w ciągu doby
+    get breakEvery() { return getCfg().przerwa_co; },           // co tyle ksiąg – dłuższa przerwa
+    get breakMs() { const c = getCfg(); return [c.przerwa_min_s * 1e3, c.przerwa_max_s * 1e3]; },
+    get gapMs() { const c = getCfg(); return [c.odstep_min_s * 1e3, c.odstep_max_s * 1e3]; },   // odstęp między księgami
     maxStreak: 3,           // tyle ksiąg pod rząd bez zapisu = stop
+  };
+  // Okno godzin pracy (czas lokalny przeglądarki). Tylko wstrzymuje start kolejnych ksiąg – nie wyłącza Automatu.
+  const inWorkWindow = () => {
+    const c = getCfg(); if (!c.okno_aktywne) return true;
+    const h = new Date().getHours() + new Date().getMinutes() / 60;
+    return c.okno_od <= c.okno_do ? h >= c.okno_od && h < c.okno_do : h >= c.okno_od || h < c.okno_do;
   };
   const rnd = ([a, b]) => a + Math.random() * (b - a);
   const stopAuto = (msg) => { logEv('stop', msg); GM_setValue('kw_auto', false); $('ekw-auto').checked = false; say(msg, false); };
@@ -513,6 +555,7 @@
     const prob = pageProblem();
     if (prob === 'block') { logEv('blokada', 'komunikat blokady/limitu na stronie'); stopAuto('Serwer EKW zgłasza blokadę/limit – Automat wyłączony. Odczekaj i wznów ręcznie.'); return false; }
     if (prob === 'captcha') { logEv('captcha', 'wymagane ręczne rozwiązanie'); say('Wymagane captcha – rozwiąż je ręcznie; Automat czeka.', false); return false; }
+    if (!inWorkWindow()) { const c = getCfg(); say(`Poza oknem godzin pracy (${c.okno_od}:00–${c.okno_do}:00) – Automat czeka.`); schedule('okno godzin pracy', 5 * 60e3, autoNext); return false; }
     const now = Date.now();
     const day = new Date().toISOString().slice(0, 10);
     let st; try { st = JSON.parse(GM_getValue('kw_stats', '{}')); } catch { st = {}; }
