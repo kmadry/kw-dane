@@ -44,9 +44,11 @@ export default function Przeglad() {
       </PageHead>
       {st.err && <div className="msg no" role="alert">Nie udało się wczytać liczników: {st.err}</div>}
 
-      <div className="grid g4" style={{ marginBottom: 16 }}>
+      <div className="grid g5" style={{ marginBottom: 16 }}>
         <div className="card stat"><span className="l">Zsynchronizowane (zupełna treść)</span>
           <span className="v">{s ? fmtN(gotowe) : '…'}</span><span className="l">{s ? `${pct(gotowe, total)} z ${fmtN(total)} ksiąg` : ''}</span></div>
+        <div className="card stat"><span className="l">KW lokali (najniższy priorytet)</span>
+          <span className="v">{s ? fmtN(s.lokale) : '…'}</span><span className="l">{s ? `${pct(s.lokale, total)} z ${fmtN(total)} ksiąg` : ''}</span></div>
         <div className="card stat"><span className="l">Dziś pobrano</span>
           <span className="v">{s ? fmtN(s.dzis) : '…'}</span><span className="l">limit automatu: {limitDzis} / dobę</span></div>
         <div className="card stat"><span className="l">Blokady i captcha dziś</span>
@@ -73,7 +75,7 @@ export default function Przeglad() {
         </div>
         <div className="card">
           <h2>Pozostałe księgi <span className="muted">({s ? fmtN(otherTotal) : '…'})</span></h2>
-          {!s ? <Skeleton rows={2} /> : <><p className="muted" style={{ marginTop: 0 }}>Gotowe: {fmtN(prioOther.kompletne || 0)} z {fmtN(otherTotal)} ({pct(prioOther.kompletne || 0, otherTotal)}) · w tym KW lokali: {fmtN(s.lokale)}</p><Stacked wart={prioOther} /></>}
+          {!s ? <Skeleton rows={2} /> : <><p className="muted" style={{ marginTop: 0 }}>Gotowe: {fmtN(prioOther.kompletne || 0)} z {fmtN(otherTotal)} ({pct(prioOther.kompletne || 0, otherTotal)})</p><Stacked wart={prioOther} /></>}
         </div>
       </div>
     </>
