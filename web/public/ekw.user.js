@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.13.0
-// @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
+// @version      5.17.3
+// @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -131,6 +131,18 @@
 
   const getQueue = () => { try { return JSON.parse(GM_getValue('kw_queue', '[]')); } catch { return []; } };
   const setQueue = (q) => GM_setValue('kw_queue', JSON.stringify(q));
+  // priorytetowe (numery z kolejki, które mają priorytet), ręcznie wybrana księga i filtr „tylko priorytetowe”
+  const getPrio = () => { try { return JSON.parse(GM_getValue('kw_prio', '[]')); } catch { return []; } };
+  const onlyPrio = () => GM_getValue('kw_only_prio', false) === true;
+  const getPick = () => GM_getValue('kw_pick', '') || '';
+  const setPick = (n) => GM_setValue('kw_pick', n || '');
+  // kolejka efektywna: (opcjonalnie tylko priorytetowe), ręcznie wybrana księga zawsze na początku
+  const effQueue = () => {
+    let q = getQueue();
+    if (onlyPrio()) { const pr = new Set(getPrio()); q = q.filter((k) => pr.has(k)); }
+    const pick = getPick();
+    return pick ? [pick, ...q.filter((k) => k !== pick)] : q;
+  };
 
   // ----- panel -----
   const box = document.createElement('div');
@@ -147,10 +159,12 @@
       <div id="ekw-main" style="display:none">
         <div style="font-size:12px;color:#555">Zalogowano: <span id="ekw-who"></span> <a href="#" id="ekw-logout">wyloguj</a></div>
         <div style="margin:6px 0"><button id="ekw-load">Odśwież kolejkę</button> <button id="ekw-fill">Następna niezsynchronizowana</button></div>
-        <label style="font-size:12px"><input type="checkbox" id="ekw-auto"> Automat (sam przechodzi po księgach)</label>
+        <label style="font-size:12px"><input type="checkbox" id="ekw-auto"> Automat (sam przechodzi po księgach)</label><br>
+        <label style="font-size:12px"><input type="checkbox" id="ekw-prio"> Tylko priorytetowe ⭐</label>
+        <div style="margin:4px 0"><input id="ekw-find" placeholder="Szukaj księgi (numer)…" style="width:62%;box-sizing:border-box"> <button id="ekw-findgo">Szukaj</button></div>
+        <div id="ekw-found" style="font-size:12px;max-height:90px;overflow:auto"></div>
+        <div style="margin:4px 0"><button id="ekw-rand">Wybierz losową</button> <a href="#" id="ekw-unpick" style="font-size:12px;display:none">anuluj wybór</a></div>
         <div id="ekw-queue" style="max-height:110px;overflow:auto;font-size:12px"></div>
-        <div style="margin-top:6px"><button id="ekw-logbtn">Dziennik</button> <button id="ekw-logdl">Pobierz CSV</button> <button id="ekw-logclr">Wyczyść</button></div>
-        <div id="ekw-log" style="display:none;max-height:150px;overflow:auto;font:11px monospace;white-space:pre-wrap;border-top:1px solid #ccc;margin-top:4px"></div>
       </div>
       <div style="margin-top:6px;border-top:1px solid #ccc;padding-top:6px"><button id="ekw-clear">Wyczyść dane przeglądarki</button></div>
     </div>`;
@@ -158,9 +172,16 @@
   const $ = (id) => box.querySelector('#' + id);
   const say = (s, ok = true) => { $('ekw-last').style.color = ok ? '#060' : '#b00'; $('ekw-last').textContent = s; };
 
-  // ===== Dziennik zdarzeń (lokalnie, ostatnie 1000 wpisów): każdy ruch automatu i każda blokada =====
+  // ===== Dziennik zdarzeń (lokalnie, ostatnie 3000 wpisów): każdy ruch automatu i każda blokada =====
   const LOGKEY = 'kw_log';
   const getLog = () => { try { return JSON.parse(GM_getValue(LOGKEY, '[]')); } catch { return []; } };
+  // Klawisze (dużo drobnych wpisów) mają osobny bufor, żeby nie wypychać wpisów automatu; zapis wsadowy co 5 s.
+  const INKEY = 'kw_log_input';
+  const getIn = () => { try { return JSON.parse(GM_getValue(INKEY, '[]')); } catch { return []; } };
+  let inBuf = [];
+  const logIn = (type, d) => { inBuf.push({ t: Date.now(), type, d: String(d), n: 0 }); };
+  const commitIn = () => { if (!inBuf.length) return; try { const b = inBuf; inBuf = []; GM_setValue(INKEY, JSON.stringify(getIn().concat(b).slice(-5000))); } catch {} };
+  const allLog = () => getLog().concat(getIn()).sort((a, b) => a.t - b.t);
   const logEv = (type, d = '') => {
     try {
       const log = getLog(), now = Date.now();
@@ -173,8 +194,7 @@
         extra = ` | dziś ksiąg: ${st.n || 0}, od poprzedniej blokady: ${sinceMin === null ? 'brak' : sinceMin + ' min'} / ${booksSince} ksiąg`;
       }
       log.push({ t: now, type, d: String(d) + extra, n: st.n || 0 });
-      GM_setValue(LOGKEY, JSON.stringify(log.slice(-1000)));
-      renderLog();
+      GM_setValue(LOGKEY, JSON.stringify(log.slice(-3000)));
       if (['blokada', 'captcha', 'stop', 'limit'].includes(type)) flushLog();
     } catch {}
   };
@@ -185,7 +205,8 @@
     flushing = true;
     try {
       const synced = Number(GM_getValue('kw_log_synced', 0));
-      const batch = getLog().filter((e) => e.t > synced).slice(0, 200);
+      commitIn();
+      const batch = allLog().filter((e) => e.t > synced).slice(0, 200);
       if (!batch.length) return;
       const ver = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || null;
       await api('POST', '/rest/v1/kw_log?on_conflict=user_id,t,type,detail', {
@@ -193,28 +214,38 @@
         body: batch.map((e) => ({ t: new Date(e.t).toISOString(), type: e.type, detail: e.d, n: e.n, ver })),
       });
       GM_setValue('kw_log_synced', batch[batch.length - 1].t);
+      if (allLog().some((e) => e.t > batch[batch.length - 1].t)) setTimeout(flushLog, 1500);   // zaległe wpisy – kolejna partia
     } catch {} finally { flushing = false; }
   }
-  const fmtT = (t) => new Date(t).toLocaleString('pl-PL', { hour12: false });
-  const renderLog = () => {
-    const el = box.querySelector('#ekw-log'); if (!el || el.style.display === 'none') return;
-    el.textContent = getLog().slice(-40).reverse().map((e) => `${fmtT(e.t)}  [${e.type}] ${e.d}`).join('\n') || 'Dziennik pusty.';
+  // ===== Akcje użytkownika na stronie EUKW: tylko kliknięcia (uz:klik) i klawisze (uz:znak) =====
+  // Tylko prawdziwe zdarzenia (isTrusted) – kliknięcia automatu (el.click() ze skryptu) są nieufne i mają własny wpis „klik”.
+  // Klawisze: pomijamy własny panel skryptu; w polach typu password zapisujemy tylko „•”.
+  const descr = (el) => {
+    if (!el || !el.tagName) return '';
+    const own = box.contains(el) ? '[panel] ' : '';
+    const id = el.id ? '#' + el.id : el.name ? `[${el.name}]` : el.tagName.toLowerCase();
+    const isBtn = /^(submit|button)$/i.test(el.type || '');
+    const label = String((isBtn && el.value) || el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 50);
+    return own + id + (label ? ` „${label}”` : '');
   };
+  document.addEventListener('click', (e) => {
+    if (!e.isTrusted) return;
+    logEv('uz:klik', descr((e.target.closest && e.target.closest('a,button,input,select,label,summary,[onclick]')) || e.target) + ` @${Math.round(e.clientX)},${Math.round(e.clientY)}`);
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (!e.isTrusted || box.contains(e.target)) return;
+    const mods = (e.ctrlKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') + (e.metaKey ? 'Meta+' : '');
+    const k = e.target && e.target.type === 'password' ? '•' : e.key === ' ' ? 'Space' : e.key;
+    logIn('uz:znak', `${mods}${k}${e.repeat ? ' (powt.)' : ''} w ${descr(e.target) || 'stronie'}`);
+  }, true);
+  setInterval(commitIn, 5000);
+  // przy wyjściu ze strony zapisz bufor klawiszy i spróbuj wysłać (reszta poleci przy następnym załadowaniu)
+  window.addEventListener('pagehide', () => { commitIn(); flushLog(); });
+
   const autoOn = () => GM_getValue('kw_auto', true) !== false;
   $('ekw-auto').checked = autoOn();
   $('ekw-auto').onchange = (e) => { GM_setValue('kw_auto', e.target.checked); say(e.target.checked ? 'Automat włączony.' : 'Automat wyłączony.'); };
   $('ekw-min').onclick = (e) => { e.preventDefault(); const b = $('ekw-body'); b.style.display = b.style.display === 'none' ? '' : 'none'; };
-
-  $('ekw-logbtn').onclick = () => { const el = $('ekw-log'); el.style.display = el.style.display === 'none' ? '' : 'none'; renderLog(); };
-  $('ekw-logclr').onclick = () => { if (window.confirm('Wyczyścić dziennik?')) { GM_setValue(LOGKEY, '[]'); renderLog(); } };
-  $('ekw-logdl').onclick = () => {
-    const q = (v) => '"' + String(v).replace(/"/g, '""') + '"';
-    const csv = 'czas;typ;opis;ksiegi_dzis\n' + getLog().map((e) => [new Date(e.t).toISOString(), e.type, q(e.d), e.n].join(';')).join('\n');
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }));
-    a.download = `ekw-dziennik-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a); a.click(); a.remove();
-  };
 
   // Czyści dane strony EKW (localStorage, sessionStorage, ciasteczka, IndexedDB, cache, service workery, OPFS) i przeładowuje kartę.
   // Pamięć skryptu (GM_*: sparowanie, kolejka, dziennik) pozostaje nietknięta.
@@ -248,13 +279,19 @@
     if (s) $('ekw-who').textContent = s.email || '';
     renderQueue();
   }
-  const renderQueue = () => { const q = getQueue(); $('ekw-queue').innerHTML = q.length ? `Do uzupełnienia (${q.length}):<br>` + q.map((k, i) => (i === 0 ? '▶ ' : '• ') + k).join('<br>') : 'Kolejka pusta (lub niewczytana).'; };
+  const renderQueue = () => {
+    const q = effQueue(), pr = new Set(getPrio()), pick = getPick();
+    $('ekw-queue').innerHTML = q.length ? `Do uzupełnienia (${q.length}${onlyPrio() ? ', tylko priorytetowe' : ''}):<br>` + q.map((k, i) => (i === 0 ? '▶ ' : '• ') + (pr.has(k) ? '⭐ ' : '') + k + (k === pick ? ' (wybrana)' : '')).join('<br>') : 'Kolejka pusta (lub niewczytana).';
+    $('ekw-unpick').style.display = pick ? '' : 'none';
+  };
 
   async function refresh(quiet) {
     if (!getSession()) return;
     try {
-      const rows = await api('GET', '/rest/v1/kw_ksiegi?select=numer&status=not.in.(kompletne,nie_znaleziona)&order=created_at.asc,numer.asc');
-      setQueue([...new Set(rows.map((r) => r.numer))]); renderQueue();
+      const rows = await api('GET', '/rest/v1/kw_ksiegi?select=numer,priorytet&status=not.in.(kompletne,nie_znaleziona)&order=kolejnosc.asc,priorytet.asc.nullslast,created_at.asc,numer.asc');
+      setQueue([...new Set(rows.map((r) => r.numer))]);
+      GM_setValue('kw_prio', JSON.stringify([...new Set(rows.filter((r) => r.priorytet != null).map((r) => r.numer))]));
+      renderQueue();
       if (!quiet) say('Kolejka wczytana z bazy.');
     } catch (e) { logEv('blad', 'baza: ' + e.message); say('Błąd bazy: ' + e.message, false); showState(); }
   }
@@ -265,8 +302,30 @@
   };
   $('ekw-logout').onclick = (e) => { e.preventDefault(); setSession(null); setQueue([]); showState(); say('Wylogowano.'); };
   $('ekw-load').onclick = () => refresh(false);
+  $('ekw-prio').checked = onlyPrio();
+  $('ekw-prio').onchange = (e) => { GM_setValue('kw_only_prio', e.target.checked); logEv('ustawienie', 'tylko priorytetowe: ' + e.target.checked); renderQueue(); say(e.target.checked ? 'Tylko priorytetowe.' : 'Wszystkie księgi z kolejki.'); };
+  const choose = (numer) => { setPick(numer); logEv('wybor', numer); renderQueue(); const n = fillNext(); say(`Wybrano ${numer}${n ? ' – wpisano w formularz.' : ''}`); };
+  $('ekw-unpick').onclick = (e) => { e.preventDefault(); setPick(''); renderQueue(); say('Anulowano wybór.'); };
+  $('ekw-rand').onclick = () => {
+    const q = effQueue().filter((k) => k !== getPick());
+    const pool = q.length ? q : effQueue();
+    if (!pool.length) { say(onlyPrio() ? 'Brak priorytetowych w kolejce.' : 'Kolejka pusta.', false); return; }
+    choose(pool[Math.floor(Math.random() * pool.length)]);
+  };
+  async function findBooks() {
+    const q = $('ekw-find').value.replace(/[^A-Za-z0-9\/]/g, '');
+    const out = $('ekw-found');
+    if (!q) { out.textContent = ''; return; }
+    try {
+      const rows = await api('GET', `/rest/v1/kw_ksiegi?select=numer,status,priorytet&numer=ilike.*${encodeURIComponent(q)}*&order=priorytet.asc.nullslast,numer.asc&limit=8`);
+      out.innerHTML = rows.length ? rows.map((r) => `<div><a href="#" data-n="${r.numer}">${r.priorytet != null ? '⭐ ' : ''}${r.numer}</a> <span style="color:#666">${r.status}</span></div>`).join('') : 'Brak wyników.';
+      out.querySelectorAll('a[data-n]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); choose(a.dataset.n); }; });
+    } catch (e) { out.textContent = 'Błąd: ' + e.message; }
+  }
+  $('ekw-findgo').onclick = findBooks;
+  $('ekw-find').onkeydown = (e) => { if (e.key === 'Enter') findBooks(); };
   function fillNext() {
-    const next = getQueue()[0];
+    const next = effQueue()[0];
     if (!next) return null;
     const [w, nr, c] = next.split('/');
     const set = (el, v) => { if (!el) return; el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
@@ -302,7 +361,8 @@
   // Strona z blokadą / limitem zapytań -> natychmiast wyłącz Automat. Captcha rozwiązujesz sam – automat tylko czeka.
   const pageProblem = () => {
     const txt = document.body.innerText || '';
-    if (/zbyt wiele (żądań|zapytań)|too many requests|dostęp.{0,40}zablokowan|zablokowan.{0,40}dostęp|access denied|403 forbidden|your support id|(http|error|status)\s*(code)?:?\s*(429|403)\b/i.test(txt)) return 'block';
+    if (document.querySelector('iframe[src*="_Incapsula_Resource"]')) return 'block';   // WAF Incapsula: komunikat siedzi w iframe, więc nie ma go w innerText
+    if (/zbyt wiele (żądań|zapytań)|too many requests|dostęp.{0,40}zablokowan|zablokowan.{0,40}dostęp|access denied|403 forbidden|your support id|request unsuccessful|incapsula incident|(http|error|status)\s*(code)?:?\s*(429|403)\b/i.test(txt)) return 'block';
     if (document.querySelector('[id*=captcha i],[name*=captcha i],img[src*=captcha i]') && /kod z obrazka|captcha/i.test(txt)) return 'captcha';
     return null;
   };
@@ -394,7 +454,7 @@
       logEv('nieodnaleziona', numer);
       say(`Zapisano do bazy: ${numer} – nie została odnaleziona w EKW`);
       clearTries(numer);
-      setQueue(getQueue().filter((k) => k !== numer)); renderQueue();
+      setQueue(getQueue().filter((k) => k !== numer)); if (getPick() === numer) setPick(''); renderQueue();
     } catch (e) { logEv('blad', 'zapis: ' + e.message); say('Błąd zapisu: ' + e.message, false); }
     // po zapisie (udanym lub nie) wracamy do kryteriów, żeby można było wpisać kolejną księgę
     const back = document.querySelector('#powrotDoKryterii');
@@ -439,7 +499,7 @@
       clearTries(r.numer);
       logEv('zapis', `${r.numer} – ${r.dzial || 'dane identyfikacyjne'} (${st})`);
       say(`Zapisano do bazy: ${r.numer} – ${r.dzial || 'dane identyfikacyjne'} (${st})`);
-      if (st === 'kompletne') setQueue(getQueue().filter((k) => k !== r.numer));
+      if (st === 'kompletne') { setQueue(getQueue().filter((k) => k !== r.numer)); if (getPick() === r.numer) setPick(''); }
       renderQueue();
     } catch (e) { logEv('blad', 'zapis: ' + e.message); say('Błąd zapisu: ' + e.message, false); }
   }
