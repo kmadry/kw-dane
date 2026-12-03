@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.15.0
-// @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia, wciskane klawisze, ruch myszy, przełączanie kart, czas na stronie). Nie wysyła własnych zapytań do EUKW.
+// @version      5.16.1
+// @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -149,8 +149,6 @@
         <div style="margin:6px 0"><button id="ekw-load">Odśwież kolejkę</button> <button id="ekw-fill">Następna niezsynchronizowana</button></div>
         <label style="font-size:12px"><input type="checkbox" id="ekw-auto"> Automat (sam przechodzi po księgach)</label>
         <div id="ekw-queue" style="max-height:110px;overflow:auto;font-size:12px"></div>
-        <div style="margin-top:6px"><button id="ekw-logbtn">Dziennik</button> <button id="ekw-logdl">Pobierz CSV</button> <button id="ekw-logclr">Wyczyść</button></div>
-        <div id="ekw-log" style="display:none;max-height:150px;overflow:auto;font:11px monospace;white-space:pre-wrap;border-top:1px solid #ccc;margin-top:4px"></div>
       </div>
       <div style="margin-top:6px;border-top:1px solid #ccc;padding-top:6px"><button id="ekw-clear">Wyczyść dane przeglądarki</button></div>
     </div>`;
@@ -161,7 +159,7 @@
   // ===== Dziennik zdarzeń (lokalnie, ostatnie 3000 wpisów): każdy ruch automatu i każda blokada =====
   const LOGKEY = 'kw_log';
   const getLog = () => { try { return JSON.parse(GM_getValue(LOGKEY, '[]')); } catch { return []; } };
-  // Klawiatura i mysz (dużo drobnych wpisów) mają osobny bufor, żeby nie wypychać wpisów automatu; zapis wsadowy co 5 s.
+  // Klawisze (dużo drobnych wpisów) mają osobny bufor, żeby nie wypychać wpisów automatu; zapis wsadowy co 5 s.
   const INKEY = 'kw_log_input';
   const getIn = () => { try { return JSON.parse(GM_getValue(INKEY, '[]')); } catch { return []; } };
   let inBuf = [];
@@ -181,7 +179,6 @@
       }
       log.push({ t: now, type, d: String(d) + extra, n: st.n || 0 });
       GM_setValue(LOGKEY, JSON.stringify(log.slice(-3000)));
-      renderLog();
       if (['blokada', 'captcha', 'stop', 'limit'].includes(type)) flushLog();
     } catch {}
   };
@@ -204,16 +201,9 @@
       if (allLog().some((e) => e.t > batch[batch.length - 1].t)) setTimeout(flushLog, 1500);   // zaległe wpisy – kolejna partia
     } catch {} finally { flushing = false; }
   }
-  const fmtT = (t) => new Date(t).toLocaleString('pl-PL', { hour12: false });
-  const renderLog = () => {
-    const el = box.querySelector('#ekw-log'); if (!el || el.style.display === 'none') return;
-    el.textContent = getLog().slice(-40).reverse().map((e) => `${fmtT(e.t)}  [${e.type}] ${e.d}`).join('\n') || 'Dziennik pusty.';
-  };
-  // ===== Akcje użytkownika na stronie EUKW (typy „uz:…”) =====
+  // ===== Akcje użytkownika na stronie EUKW: tylko kliknięcia (uz:klik) i klawisze (uz:znak) =====
   // Tylko prawdziwe zdarzenia (isTrusted) – kliknięcia automatu (el.click() ze skryptu) są nieufne i mają własny wpis „klik”.
-  // Wartości pól zapisujemy tylko dla pól z numerem księgi; w pozostałych (np. captcha) – wyłącznie długość.
-  const KW_FIELDS = /^(kodWydzialu|kodWydzialuInput|numerKw|nrKw|cyfraKontrolna|cyfraK|kodEci)$/;
-  const uz = (type, d) => logEv('uz:' + type, d);
+  // Klawisze: pomijamy własny panel skryptu; w polach typu password zapisujemy tylko „•”.
   const descr = (el) => {
     if (!el || !el.tagName) return '';
     const own = box.contains(el) ? '[panel] ' : '';
@@ -222,71 +212,24 @@
     const label = String((isBtn && el.value) || el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 50);
     return own + id + (label ? ` „${label}”` : '');
   };
-  const pageT0 = Date.now(); let visMs = 0, visSince = document.visibilityState === 'visible' ? pageT0 : 0, lastScroll = 0;
   document.addEventListener('click', (e) => {
     if (!e.isTrusted) return;
-    uz('klik', descr((e.target.closest && e.target.closest('a,button,input,select,label,summary,[onclick]')) || e.target) + ` @${Math.round(e.clientX)},${Math.round(e.clientY)}`);
+    logEv('uz:klik', descr((e.target.closest && e.target.closest('a,button,input,select,label,summary,[onclick]')) || e.target) + ` @${Math.round(e.clientX)},${Math.round(e.clientY)}`);
   }, true);
-  document.addEventListener('change', (e) => {
-    if (!e.isTrusted) return;
-    const el = e.target, key = el.name || el.id || '';
-    const val = el.type === 'checkbox' || el.type === 'radio' ? (el.checked ? 'zaznaczone' : 'odznaczone')
-      : KW_FIELDS.test(key) && el.type !== 'password' ? `„${el.value}”` : `(${String(el.value || '').length} znaków)`;
-    uz('pole', `${descr(el)} = ${val}`);
-  }, true);
-  // Klawiatura: każdy wciśnięty klawisz z czasem (typ uz:znak). Pomijamy własny panel skryptu; w polach typu password zapisujemy tylko „•”.
   document.addEventListener('keydown', (e) => {
     if (!e.isTrusted || box.contains(e.target)) return;
     const mods = (e.ctrlKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') + (e.metaKey ? 'Meta+' : '');
     const k = e.target && e.target.type === 'password' ? '•' : e.key === ' ' ? 'Space' : e.key;
     logIn('uz:znak', `${mods}${k}${e.repeat ? ' (powt.)' : ''} w ${descr(e.target) || 'stronie'}`);
   }, true);
-  // Mysz: ruch próbkowany co ≥50 ms, zapisywany jako ścieżka na odcinek ruchu (przerwa >0,5 s lub 40 punktów = nowy wpis).
-  // Format: „N pkt, D ms: x,y,t;x,y,t…” (t = ms od początku odcinka; początek wpisu = jego czas − D).
-  let seg = [], segT0 = 0, lastMv = 0, mvTimer = 0;
-  const flushSeg = () => { clearTimeout(mvTimer); if (!seg.length) return; logIn('uz:mysz', `${seg.length} pkt, ${seg[seg.length - 1][2]} ms: ` + seg.map((q) => q.join(',')).join(';')); seg = []; };
-  document.addEventListener('mousemove', (e) => {
-    if (!e.isTrusted) return;
-    const n = Date.now();
-    if (seg.length && n - lastMv > 500) flushSeg();
-    if (!seg.length) segT0 = n;
-    if (!seg.length || n - lastMv >= 50) { seg.push([Math.round(e.clientX), Math.round(e.clientY), n - segT0]); lastMv = n; }
-    if (seg.length >= 40) flushSeg();
-    clearTimeout(mvTimer); mvTimer = setTimeout(flushSeg, 600);
-  }, true);
   setInterval(commitIn, 5000);
-  document.addEventListener('copy', (e) => { if (e.isTrusted) uz('schowek', `kopiowanie ${String(window.getSelection()).length} znaków`); }, true);
-  document.addEventListener('paste', (e) => { if (e.isTrusted) uz('schowek', `wklejenie do ${descr(e.target)}`); }, true);
-  window.addEventListener('scroll', () => { const n = Date.now(); if (n - lastScroll > 10000) { lastScroll = n; uz('przewijanie', `y=${Math.round(window.scrollY)}`); } }, { passive: true, capture: true });
-  document.addEventListener('visibilitychange', () => {
-    const hidden = document.visibilityState !== 'visible', n = Date.now();
-    if (hidden && visSince) { visMs += n - visSince; visSince = 0; } else if (!hidden && !visSince) visSince = n;
-    uz('karta', hidden ? 'karta ukryta (przełączono kartę/okno)' : 'karta widoczna');
-  });
-  window.addEventListener('blur', () => uz('okno', 'okno straciło fokus'));
-  window.addEventListener('focus', () => uz('okno', 'okno odzyskało fokus'));
-  // wyjście ze strony: ile czasu otwarta i ile z tego widoczna (zapisze się lokalnie, do bazy poleci przy następnym załadowaniu)
-  window.addEventListener('pagehide', () => {
-    const n = Date.now(); if (visSince) { visMs += n - visSince; visSince = 0; }
-    uz('czas', `${location.pathname.replace(/^.*KsiegiWieczyste/, '') || '/'}: otwarta ${Math.round((n - pageT0) / 1000)} s, widoczna ${Math.round(visMs / 1000)} s`);
-    flushSeg(); commitIn(); flushLog();
-  });
+  // przy wyjściu ze strony zapisz bufor klawiszy i spróbuj wysłać (reszta poleci przy następnym załadowaniu)
+  window.addEventListener('pagehide', () => { commitIn(); flushLog(); });
 
   const autoOn = () => GM_getValue('kw_auto', true) !== false;
   $('ekw-auto').checked = autoOn();
   $('ekw-auto').onchange = (e) => { GM_setValue('kw_auto', e.target.checked); say(e.target.checked ? 'Automat włączony.' : 'Automat wyłączony.'); };
   $('ekw-min').onclick = (e) => { e.preventDefault(); const b = $('ekw-body'); b.style.display = b.style.display === 'none' ? '' : 'none'; };
-
-  $('ekw-logbtn').onclick = () => { const el = $('ekw-log'); el.style.display = el.style.display === 'none' ? '' : 'none'; renderLog(); };
-  $('ekw-logclr').onclick = () => { if (window.confirm('Wyczyścić dziennik?')) { GM_setValue(LOGKEY, '[]'); renderLog(); } };
-  $('ekw-logdl').onclick = () => {
-    const q = (v) => '"' + String(v).replace(/"/g, '""') + '"';
-    const csv = 'czas;typ;opis;ksiegi_dzis\n' + (commitIn(), allLog()).map((e) => [new Date(e.t).toISOString(), e.type, q(e.d), e.n].join(';')).join('\n');
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }));
-    a.download = `ekw-dziennik-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a); a.click(); a.remove();
-  };
 
   // Czyści dane strony EKW (localStorage, sessionStorage, ciasteczka, IndexedDB, cache, service workery, OPFS) i przeładowuje kartę.
   // Pamięć skryptu (GM_*: sparowanie, kolejka, dziennik) pozostaje nietknięta.
