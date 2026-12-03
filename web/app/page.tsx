@@ -397,12 +397,15 @@ const LOG_ALERT = ['blokada', 'captcha', 'stop', 'limit', 'blad'];
 function LogPanel() {
   const [rows, setRows] = useState<LogRow[]>([]);
   const [onlyAlerts, setOnlyAlerts] = useState(false);
-  const [kind, setKind] = useState<'wszystko' | 'automat' | 'uzytkownik'>('wszystko');
+  const [kind, setKind] = useState<'wszystko' | 'automat' | 'uzytkownik' | 'wejscie'>('wszystko');
   const [err, setErr] = useState('');
   const load = useCallback(async () => {
     let q = supabase.from('kw_log').select('id,t,type,detail,n,ver').order('t', { ascending: false }).limit(200);
     if (onlyAlerts) q = q.in('type', LOG_ALERT);
-    if (kind === 'uzytkownik') q = q.like('type', 'uz:%'); else if (kind === 'automat') q = q.not('type', 'like', 'uz:%');
+    if (kind === 'uzytkownik') q = q.like('type', 'uz:%').not('type', 'in', '(uz:mysz,uz:znak)');
+    else if (kind === 'wejscie') q = q.in('type', ['uz:znak', 'uz:mysz']);
+    else if (kind === 'automat') q = q.not('type', 'like', 'uz:%');
+    else q = q.not('type', 'in', '(uz:mysz,uz:znak)');
     const { data, error } = await q;
     if (error) setErr(error.message); else { setErr(''); setRows((data as LogRow[]) || []); }
   }, [onlyAlerts, kind]);
@@ -419,9 +422,10 @@ function LogPanel() {
         {lastBlock && <> Ostatnia: {fmt(lastBlock.t)} – {lastBlock.detail}</>}</p>
       <label style={{ fontSize: 13 }}><input type="checkbox" checked={onlyAlerts} onChange={(e) => setOnlyAlerts(e.target.checked)} /> tylko blokady, limity, stopy i błędy</label>{' '}
       {' '}<select value={kind} onChange={(e) => setKind(e.target.value as any)} style={{ fontSize: 13 }}>
-        <option value="wszystko">wszystkie wpisy</option>
+        <option value="wszystko">wszystkie (bez klawiszy i myszy)</option>
         <option value="automat">tylko automat i blokady</option>
-        <option value="uzytkownik">tylko moje akcje (uz:…)</option>
+        <option value="uzytkownik">moje akcje (klik, pole, karta…)</option>
+        <option value="wejscie">klawiatura i mysz (uz:znak, uz:mysz)</option>
       </select>{' '}
       <button className="sec" onClick={load}>Odśwież</button>
       {err && <p className="no">{err}</p>}
