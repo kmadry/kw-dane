@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.10.0
+// @version      5.11.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -56,7 +56,8 @@
   function extract(doc) {
     const numer = hiddenNumer(doc);
     if (!numer) return null;
-    if (doc.querySelector('[name=przyciskWydrukZwykly]')) {
+    // strona księgi z przyciskami; w księdze zamkniętej „aktualna treść” jest wyłączona (…ZwyklyDisabled), zostaje „zupełna”
+    if (doc.querySelector('[name^=przyciskWydrukZwykly],[name=przyciskWydrukZupelny]')) {
       const h = headerFields(doc);
       if (h.typ || h.wlasciciel) return { numer, naglowek: h };
     }
@@ -342,9 +343,11 @@
 
   // Po wejściu na stronę księgi (z przyciskami) klika sam „Przeglądanie aktualnej treści KW” – dopiero po zapisie nagłówka, żeby nawigacja nie przerwała requestu.
   const autoOpenCurrent = () => {
-    const btn = document.querySelector('#przyciskWydrukZwykly');
-    if (!btn || btn.disabled) return;
-    clickLater(btn);
+    const cur = document.querySelector('#przyciskWydrukZwykly');
+    if (cur && !cur.disabled) { clickLater(cur); return; }
+    // księga zamknięta: „aktualna treść” jest nieaktywna – bierzemy „zupełną treść”
+    const full = document.querySelector('#przyciskWydrukZupelny');
+    if (full && !full.disabled) { logEv('zamknieta', 'brak „aktualnej treści” – otwieram „zupełną”'); clickLater(full); }
   };
 
   // Strona „Księga o numerze: XXXX / 00000000 / X nie została odnaleziona.” – zapisujemy status w bazie, żeby nie wracać do tej księgi.
