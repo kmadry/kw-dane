@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.11.0
+// @version      5.12.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -56,7 +56,7 @@
   function extract(doc) {
     const numer = hiddenNumer(doc);
     if (!numer) return null;
-    if (doc.querySelector('[name=przyciskWydrukZwykly]')) {
+    if (doc.querySelector('[name=przyciskWydrukZwykly],[name=przyciskWydrukZupelny]')) {
       const h = headerFields(doc);
       if (h.typ || h.wlasciciel) return { numer, naglowek: h };
     }
@@ -294,7 +294,7 @@
   // Strona z blokadą / limitem zapytań -> natychmiast wyłącz Automat. Captcha rozwiązujesz sam – automat tylko czeka.
   const pageProblem = () => {
     const txt = document.body.innerText || '';
-    if (/zbyt wiele (żądań|zapytań)|too many requests|dostęp.{0,40}zablokowan|zablokowan.{0,40}dostęp|access denied|403 forbidden|(http|error|status)\s*(code)?:?\s*(429|403)\b/i.test(txt)) return 'block';
+    if (/zbyt wiele (żądań|zapytań)|too many requests|dostęp.{0,40}zablokowan|zablokowan.{0,40}dostęp|access denied|403 forbidden|your support id|(http|error|status)\s*(code)?:?\s*(429|403)\b/i.test(txt)) return 'block';
     if (document.querySelector('[id*=captcha i],[name*=captcha i],img[src*=captcha i]') && /kod z obrazka|captcha/i.test(txt)) return 'captcha';
     return null;
   };
@@ -366,9 +366,10 @@
     return null;
   };
 
-  // Po wejściu na stronę księgi (z przyciskami) klika sam „Przeglądanie aktualnej treści KW” – dopiero po zapisie nagłówka, żeby nawigacja nie przerwała requestu.
+  // Po wejściu na stronę księgi (z przyciskami) klika sam „Przeglądanie zupełnej treści KW” – dopiero po zapisie nagłówka, żeby nawigacja nie przerwała requestu.
+  // (Wcześniej: #przyciskWydrukZwykly = aktualna treść.)
   const autoOpenCurrent = () => {
-    const btn = document.querySelector('#przyciskWydrukZwykly');
+    const btn = document.querySelector('#przyciskWydrukZupelny');
     if (!btn || btn.disabled) return;
     clickLater(btn);
   };
