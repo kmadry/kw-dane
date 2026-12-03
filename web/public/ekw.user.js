@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.18.2
+// @version      5.19.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -162,6 +162,7 @@
         <div style="margin:6px 0"><button id="ekw-load">Odśwież kolejkę</button> <button id="ekw-fill">Następna niezsynchronizowana</button></div>
         <label style="font-size:12px"><input type="checkbox" id="ekw-auto"> Automat (sam przechodzi po księgach)</label><br>
         <label style="font-size:12px"><input type="checkbox" id="ekw-prio"> Tylko priorytetowe ⭐</label>
+        <label style="font-size:12px;margin-left:8px"><input type="checkbox" id="ekw-tel"> Telemetria</label>
         <div style="margin:4px 0"><input id="ekw-find" placeholder="Szukaj księgi (numer)…" style="width:62%;box-sizing:border-box"> <button id="ekw-findgo">Szukaj</button></div>
         <div id="ekw-found" style="font-size:12px;max-height:90px;overflow:auto"></div>
         <div style="margin:4px 0"><button id="ekw-rand">Wybierz losową</button> <a href="#" id="ekw-unpick" style="font-size:12px;display:none">anuluj wybór</a></div>
@@ -218,7 +219,7 @@
       if (allLog().some((e) => e.t > batch[batch.length - 1].t)) setTimeout(flushLog, 1500);   // zaległe wpisy – kolejna partia
     } catch {} finally { flushing = false; }
   }
-  // ===== Akcje użytkownika na stronie EUKW: tylko kliknięcia (uz:klik) i klawisze (uz:znak) =====
+  // ===== Akcje użytkownika na stronie EUKW: kliknięcia (uz:klik) i klawisze (uz:znak); pełna telemetria (tel:*) poniżej =====
   // Tylko prawdziwe zdarzenia (isTrusted) – kliknięcia automatu (el.click() ze skryptu) są nieufne i mają własny wpis „klik”.
   // Klawisze: pomijamy własny panel skryptu; w polach typu password zapisujemy tylko „•”.
   const descr = (el) => {
@@ -239,6 +240,129 @@
     const k = e.target && e.target.type === 'password' ? '•' : e.key === ' ' ? 'Space' : e.key;
     logIn('uz:znak', `${mods}${k}${e.repeat ? ' (powt.)' : ''} w ${descr(e.target) || 'stronie'}`);
   }, true);
+  // ===== Telemetria (tel:*): pełny obraz zachowania przeglądarki i strony – do diagnozy blokad antybotowych =====
+  // Zapisujemy zachowanie i parametry środowiska; NIGDY wartości pól, ciasteczek ani storage (tylko nazwy/liczby), w URL-ach bez query.
+  // Wyłączenie: pole „Telemetria” w panelu.
+  const telOn = () => GM_getValue('kw_tel', true) !== false;
+  const tel = (type, d) => { if (telOn()) logIn(type, typeof d === 'string' ? d : JSON.stringify(d)); };
+  const pathOf = (u) => { try { const x = new URL(u, location.href); return (x.origin === location.origin ? '' : x.origin) + x.pathname; } catch { return String(u).slice(0, 80); } };
+  const T0 = Date.now();
+  const cnt = { ruchy: 0, klik: 0, klikNiezaufane: 0, znaki: 0, scroll: 0, wheel: 0, dotyk: 0 };
+  let lastMove = 0, lastTrusted = 0, moves5 = [];
+  const trusted = () => { lastTrusted = Date.now(); };
+
+  // 1) środowisko (raz na wczytanie strony)
+  setTimeout(() => {
+    const n = navigator, sc = screen, conn = n.connection || {};
+    const gm = (typeof GM_info !== 'undefined' && GM_info) || {};
+    tel('tel:srodowisko', {
+      ua: n.userAgent, platform: n.platform, jezyki: n.languages, rdzenie: n.hardwareConcurrency, pamiec: n.deviceMemory,
+      webdriver: n.webdriver, plugins: n.plugins && n.plugins.length, mime: n.mimeTypes && n.mimeTypes.length,
+      cookies: n.cookieEnabled, dnt: n.doNotTrack, dotyk: n.maxTouchPoints, chromeObj: !!window.chrome,
+      ekran: `${sc.width}x${sc.height}`, dostepny: `${sc.availWidth}x${sc.availHeight}`, okno: `${innerWidth}x${innerHeight}`, zewn: `${outerWidth}x${outerHeight}`,
+      dpr: devicePixelRatio, glebia: sc.colorDepth, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, tzOffset: new Date().getTimezoneOffset(),
+      siec: { typ: conn.effectiveType, rtt: conn.rtt, down: conn.downlink, oszczedzanie: conn.saveData },
+      tm: { wersja: gm.version, handler: gm.scriptHandler }, skrypt: gm.script && gm.script.version,
+      referrer: pathOf(document.referrer || ''), historia: history.length, widocznosc: document.visibilityState, fokus: document.hasFocus(),
+    });
+  }, 500);
+
+  // 2) struktura strony i nazwy ciasteczek/storage (bez wartości)
+  const telStrona = () => {
+    const scripts = [...document.scripts].map((x) => x.src).filter(Boolean).map(pathOf);
+    tel('tel:strona', {
+      sciezka: location.pathname, tytul: document.title.slice(0, 80), stan: document.readyState,
+      formularze: document.forms.length, iframe: [...document.querySelectorAll('iframe')].map((f) => pathOf(f.src || '')).slice(0, 10),
+      skryptyZewn: scripts.length, skrypty: scripts.slice(0, 12), przyciski: document.querySelectorAll('button,input[type=submit],input[type=button]').length,
+      tresc: (document.body.innerText || '').length,
+      ciasteczka: document.cookie.split(';').map((c) => c.split('=')[0].trim()).filter(Boolean),
+      ls: (() => { try { return Object.keys(localStorage).length; } catch { return null; } })(),
+      ss: (() => { try { return Object.keys(sessionStorage).length; } catch { return null; } })(),
+    });
+  };
+  // 3) czasy ładowania i zasoby (po załadowaniu)
+  const telLoad = () => {
+    setTimeout(() => {
+      telStrona();
+      try {
+        const nav = performance.getEntriesByType('navigation')[0];
+        if (nav) tel('tel:nawigacja', {
+          typ: nav.type, przekierowania: nav.redirectCount, status: nav.responseStatus, protokol: nav.nextHopProtocol,
+          dns: Math.round(nav.domainLookupEnd - nav.domainLookupStart), polaczenie: Math.round(nav.connectEnd - nav.connectStart),
+          ttfb: Math.round(nav.responseStart - nav.requestStart), dom: Math.round(nav.domContentLoadedEventEnd), zaladowano: Math.round(nav.loadEventEnd),
+          rozmiar: nav.transferSize, czas: Math.round(nav.duration),
+        });
+        const res = performance.getEntriesByType('resource');
+        const by = {}; res.forEach((r) => { by[r.initiatorType] = (by[r.initiatorType] || 0) + 1; });
+        tel('tel:zasoby', { liczba: res.length, wg: by, bajty: res.reduce((a, r) => a + (r.transferSize || 0), 0) });
+      } catch {}
+    }, 2500);
+  };
+  if (document.readyState === 'complete') telLoad(); else window.addEventListener('load', telLoad);
+  // zapytania XHR/fetch i błędne zasoby w trakcie pracy strony
+  try {
+    new PerformanceObserver((list) => list.getEntries().forEach((r) => {
+      if (r.initiatorType === 'xmlhttprequest' || r.initiatorType === 'fetch') tel('tel:zapytanie', `${r.initiatorType} ${pathOf(r.name)} ${Math.round(r.duration)} ms${r.responseStatus ? ' → ' + r.responseStatus : ''}`);
+      else if (r.responseStatus >= 400) tel('tel:blad_zasobu', `${r.initiatorType} ${pathOf(r.name)} → ${r.responseStatus}`);
+    })).observe({ type: 'resource', buffered: false });
+  } catch {}
+
+  // 4) mysz: agregat co 1 s (liczba ruchów, start/koniec, dystans) – bez zapisu każdego piksela
+  let mv = null;
+  document.addEventListener('mousemove', (e) => {
+    if (!e.isTrusted) return;
+    trusted(); cnt.ruchy++; lastMove = Date.now(); moves5.push(lastMove);
+    if (!mv) mv = { n: 0, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, d: 0, t0: lastMove };
+    mv.d += Math.hypot(e.clientX - mv.x, e.clientY - mv.y); mv.x = e.clientX; mv.y = e.clientY; mv.n++;
+  }, { capture: true, passive: true });
+  setInterval(() => {
+    const now = Date.now(); moves5 = moves5.filter((t) => now - t < 5000);
+    if (mv && now - mv.t0 >= 1000) { tel('tel:mysz', `${mv.n} ruchów, ${Math.round(mv.x0)},${Math.round(mv.y0)} → ${Math.round(mv.x)},${Math.round(mv.y)}, ${Math.round(mv.d)} px, ${now - mv.t0} ms`); mv = null; }
+  }, 1000);
+
+  // 5) przewijanie i kółko: agregat co 1 s
+  let sc1 = null;
+  const scrollTick = (kind, e) => {
+    if (e && e.isTrusted === false) return;
+    trusted(); cnt[kind]++;
+    if (!sc1) sc1 = { n: 0, w: 0, y0: Math.round(scrollY), t0: Date.now() };
+    kind === 'wheel' ? sc1.w++ : sc1.n++;
+  };
+  window.addEventListener('scroll', (e) => scrollTick('scroll', e), { capture: true, passive: true });
+  window.addEventListener('wheel', (e) => scrollTick('wheel', e), { capture: true, passive: true });
+  setInterval(() => { if (sc1 && Date.now() - sc1.t0 >= 1000) { tel('tel:scroll', `scroll×${sc1.n} kółko×${sc1.w}, y ${sc1.y0} → ${Math.round(scrollY)}`); sc1 = null; } }, 1000);
+
+  // 6) kliknięcia: zaufane i niezaufane (automat), z kontekstem ruchu myszy przed kliknięciem
+  document.addEventListener('click', (e) => {
+    const t = e.target && e.target.closest ? (e.target.closest('a,button,input,select,label,summary,[onclick]') || e.target) : e.target;
+    const now = Date.now();
+    e.isTrusted ? (trusted(), cnt.klik++) : cnt.klikNiezaufane++;
+    tel('tel:klik', `${e.isTrusted ? 'zaufane' : 'NIEZAUFANE'} ${descr(t)} @${Math.round(e.clientX)},${Math.round(e.clientY)} screen ${e.screenX},${e.screenY} detail=${e.detail} typ=${e.pointerType || '?'} od ostatniego ruchu myszy: ${lastMove ? now - lastMove + ' ms' : 'brak'}, ruchów w 5 s: ${moves5.length}`);
+  }, true);
+  document.addEventListener('keydown', (e) => { if (e.isTrusted) { trusted(); cnt.znaki++; } }, true);
+  ['touchstart', 'pointerdown'].forEach((ev) => document.addEventListener(ev, (e) => { if (e.isTrusted) { cnt.dotyk++; trusted(); } }, { capture: true, passive: true }));
+
+  // 7) okno/karta/sieć/schowek (bez treści)
+  const win = (d) => tel('tel:okno', d);
+  document.addEventListener('visibilitychange', () => win('widoczność: ' + document.visibilityState));
+  window.addEventListener('focus', () => win('fokus okna'));
+  window.addEventListener('blur', () => win('utrata fokusu'));
+  window.addEventListener('online', () => win('online'));
+  window.addEventListener('offline', () => win('offline'));
+  window.addEventListener('pageshow', (e) => win('pageshow' + (e.persisted ? ' (z cache)' : '')));
+  let rz; window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => win(`rozmiar okna ${innerWidth}x${innerHeight}`), 500); });
+  ['copy', 'cut', 'paste', 'contextmenu'].forEach((ev) => document.addEventListener(ev, (e) => { if (e.isTrusted) { trusted(); win(ev); } }, true));
+
+  // 8) błędy JS / CSP
+  window.addEventListener('error', (e) => tel('tel:blad_js', `${String(e.message).slice(0, 120)} @ ${pathOf(e.filename || '')}:${e.lineno}`));
+  window.addEventListener('unhandledrejection', (e) => tel('tel:blad_js', 'promise: ' + String(e.reason && e.reason.message || e.reason).slice(0, 120)));
+  document.addEventListener('securitypolicyviolation', (e) => tel('tel:blad_js', `CSP ${e.violatedDirective} ${pathOf(e.blockedURI)}`));
+
+  // 9) podsumowanie przy wyjściu ze strony
+  window.addEventListener('pagehide', () => {
+    tel('tel:podsumowanie', { naStronieMs: Date.now() - T0, ...cnt, odOstatniegoZaufanegoMs: lastTrusted ? Date.now() - lastTrusted : null, sciezka: location.pathname });
+  });
+
   setInterval(commitIn, 5000);
   // przy wyjściu ze strony zapisz bufor klawiszy i spróbuj wysłać (reszta poleci przy następnym załadowaniu)
   window.addEventListener('pagehide', () => { commitIn(); flushLog(); });
@@ -317,6 +441,8 @@
   };
   $('ekw-logout').onclick = (e) => { e.preventDefault(); setSession(null); setQueue([]); showState(); say('Wylogowano.'); };
   $('ekw-load').onclick = () => refresh(false);
+  $('ekw-tel').checked = GM_getValue('kw_tel', true) !== false;
+  $('ekw-tel').onchange = (e) => { GM_setValue('kw_tel', e.target.checked); logEv('ustawienie', 'telemetria: ' + e.target.checked); say(e.target.checked ? 'Telemetria włączona.' : 'Telemetria wyłączona.'); };
   $('ekw-prio').checked = onlyPrio();
   $('ekw-prio').onchange = (e) => { GM_setValue('kw_only_prio', e.target.checked); logEv('ustawienie', 'tylko priorytetowe: ' + e.target.checked); renderQueue(); say(e.target.checked ? 'Tylko priorytetowe.' : 'Wszystkie księgi z kolejki.'); };
   const choose = (numer) => { setPick(numer); logEv('wybor', numer); renderQueue(); const n = fillNext(); say(`Wybrano ${numer}${n ? ' – wpisano w formularz.' : ''}`); };

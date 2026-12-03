@@ -494,15 +494,19 @@ const LOG_ALERT = ['blokada', 'captcha', 'stop', 'limit', 'blad'];
 function LogPanel() {
   const [rows, setRows] = useState<LogRow[]>([]);
   const [onlyAlerts, setOnlyAlerts] = useState(false);
-  const [kind, setKind] = useState<'wszystko' | 'automat' | 'uzytkownik' | 'klawisze'>('wszystko');
+  const [kind, setKind] = useState<'wszystko' | 'automat' | 'uzytkownik' | 'klawisze' | 'telemetria' | 'tel_klik' | 'tel_ruch' | 'tel_srodowisko'>('wszystko');
   const [err, setErr] = useState('');
   const load = useCallback(async () => {
     let q = supabase.from('kw_log').select('id,t,type,detail,n,ver').order('t', { ascending: false }).limit(200);
     if (onlyAlerts) q = q.in('type', LOG_ALERT);
     if (kind === 'uzytkownik') q = q.eq('type', 'uz:klik');
     else if (kind === 'klawisze') q = q.eq('type', 'uz:znak');
-    else if (kind === 'automat') q = q.not('type', 'like', 'uz:%');
-    else q = q.neq('type', 'uz:znak');
+    else if (kind === 'telemetria') q = q.like('type', 'tel:%');
+    else if (kind === 'tel_klik') q = q.eq('type', 'tel:klik');
+    else if (kind === 'tel_ruch') q = q.in('type', ['tel:mysz', 'tel:scroll']);
+    else if (kind === 'tel_srodowisko') q = q.in('type', ['tel:srodowisko', 'tel:strona', 'tel:nawigacja', 'tel:zasoby', 'tel:podsumowanie']);
+    else if (kind === 'automat') q = q.not('type', 'like', 'uz:%').not('type', 'like', 'tel:%');
+    else q = q.neq('type', 'uz:znak').not('type', 'like', 'tel:%');
     const { data, error } = await q;
     if (error) setErr(error.message); else { setErr(''); setRows((data as LogRow[]) || []); }
   }, [onlyAlerts, kind]);
@@ -514,7 +518,7 @@ function LogPanel() {
   return (
     <div className="card">
       <h2>Dziennik skryptu EKW</h2>
-      <p className="muted">Ruchy automatu, blokady oraz Twoje kliknięcia (uz:klik) i klawisze (uz:znak) na stronie EUKW wysyłane ze skryptu (co minutę, a przy blokadzie od razu). Wpisy „blokada/captcha” zawierają tempo, przy którym wystąpiły.</p>
+      <p className="muted">Ruchy automatu, blokady, Twoje kliknięcia (uz:klik), klawisze (uz:znak) oraz pełna telemetria przeglądarki (tel:*: środowisko, mysz, przewijanie, ładowanie, okno, błędy) na stronie EUKW wysyłane ze skryptu (co minutę, a przy blokadzie od razu). Wpisy „blokada/captcha” zawierają tempo, przy którym wystąpiły.</p>
       <p>Dziś: <b>{maxN}</b> ksiąg rozpoczętych, <b className={blocks ? 'no' : 'ok'}>{blocks}</b> blokad/captcha.
         {lastBlock && <> Ostatnia: {fmt(lastBlock.t)} – {lastBlock.detail}</>}</p>
       <label style={{ fontSize: 13 }}><input type="checkbox" checked={onlyAlerts} onChange={(e) => setOnlyAlerts(e.target.checked)} /> tylko blokady, limity, stopy i błędy</label>{' '}
@@ -523,6 +527,10 @@ function LogPanel() {
         <option value="automat">tylko automat i blokady</option>
         <option value="uzytkownik">moje kliknięcia (uz:klik)</option>
         <option value="klawisze">moje klawisze (uz:znak)</option>
+        <option value="telemetria">telemetria – wszystko (tel:*)</option>
+        <option value="tel_klik">telemetria – kliknięcia (zaufane / niezaufane)</option>
+        <option value="tel_ruch">telemetria – mysz i przewijanie</option>
+        <option value="tel_srodowisko">telemetria – środowisko, strona, ładowanie</option>
       </select>{' '}
       <button className="sec" onClick={load}>Odśwież</button>
       {err && <p className="no">{err}</p>}
