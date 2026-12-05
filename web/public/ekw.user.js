@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.22.5
+// @version      5.22.7
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -395,7 +395,7 @@
   // Planowanie akcji z odliczaniem: pokazuje w panelu, co i za ile nastąpi.
   // Każda zaplanowana akcja odpala się dokładnie raz: z własnego setTimeout albo ze strażnika co 1 s
   // (gdy przeglądarka przyhamowała timery w tle). show = moment pokazywany w odliczaniu (może być późniejszy niż kolejne sprawdzenie).
-  let nextAct = null, lastFire = Date.now();
+  let nextAct = null, lastFire = Date.now(), clickBusy = false;
   function fireAct(a) {
     if (a.done) return;
     a.done = true; clearTimeout(a.h); lastFire = Date.now();
@@ -411,6 +411,13 @@
     nextAct = act;
   }
   setInterval(() => { if (nextAct && !nextAct.done && Date.now() >= nextAct.t) fireAct(nextAct); }, 1000);
+  // Tick z Web Workera: timery strony (setTimeout/setInterval) są w ukrytej karcie dławione (≥1 s, po kilku minutach nawet 1/min), a worker – nie.
+  // Zaplanowaną akcję odpalamy według zegara (Date.now), więc nie czeka na dławiony timer. Gdy worker jest zablokowany (CSP), zostaje setTimeout + setInterval powyżej.
+  try {
+    const wk = new Worker(URL.createObjectURL(new Blob(['setInterval(function(){postMessage(0)},500)'], { type: 'text/javascript' })));
+    wk.onmessage = () => { if (nextAct && !nextAct.done && Date.now() >= nextAct.t) fireAct(nextAct); };
+    wk.onerror = (e) => { logEv('diag', 'Worker tick: błąd ' + (e && e.message)); try { wk.terminate(); } catch {} };
+  } catch (e) { logEv('diag', 'Worker tick niedostępny (CSP?): ' + (e && e.message)); }
   const fmtLeft = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return s >= 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} min` : `${s} s`; };
   setInterval(() => {
     const el = $('ekw-next'); if (!el) return;
@@ -433,7 +440,7 @@
   setInterval(() => {
     const now = Date.now(), drift = now - wdPrev - 5000; wdPrev = now;
     if (drift > 3000) logEv('timery-wolne', `setInterval(5 s) spóźniony o ${drift} ms – karta dławiona (widoczna=${document.visibilityState}, fokus=${document.hasFocus()})`);
-    const idle = autoOn() && getSession() && (!nextAct || nextAct.done) && !autoBusy && !(document.querySelector('#wyszukaj') && document.querySelector('#kodWydzialuInput'));
+    const idle = autoOn() && getSession() && (!nextAct || nextAct.done) && !autoBusy && !clickBusy && !(document.querySelector('#wyszukaj') && document.querySelector('#kodWydzialuInput'));
     if (!idle) { wdStuck = 0; return; }
     if (!wdStuck) wdStuck = now;
     if (now - wdStuck >= 45000 && now - lastFire >= 45000 && now - wdRep >= 180000) { wdRep = now; logEv('zawieszenie', `brak zaplanowanej akcji od ${Math.round((now - wdStuck) / 1000)} s | ` + diagSnap()); }
@@ -443,7 +450,7 @@
 
   // Strażnik zawieszenia: na stronie wyszukiwania, przy włączonym Automacie i bez żadnej zaplanowanej akcji przez 30 s – wznów cykl.
   setInterval(() => {
-    if (!GM_getValue('kw_auto', true) || !getSession() || nextAct) return;
+    if (!GM_getValue('kw_auto', true) || !getSession() || nextAct || clickBusy) return;
     if (Date.now() - lastFire < 30000 || Date.now() - T0 < 30000) return;
     if (!document.querySelector('#wyszukaj') || !document.querySelector('#kodWydzialuInput')) return;
     logEv('strażnik', 'brak zaplanowanej akcji – wznawiam cykl');
@@ -690,11 +697,17 @@
   let ptr = null;   // ostatnia znana pozycja wskaźnika {x,y}
   // ----- DIAGNOSTYKA klika (5.22.1): każdy krok trafia do konsoli ([EKW-diag]) i do dziennika (tel:diag) -----
   const dg = (msg) => { try { console.log('[EKW-diag]', msg); } catch {} tel('tel:diag', msg); };
+  // W ukrytej karcie Chrome dławi setTimeout (≥1 s, a po kilku minutach nawet 1/min), więc ruch myszy z sleep(8–25 ms) trwał kilkadziesiąt sekund.
+  // MessageChannel nie jest dławiony – w ukrytej karcie „śpimy” tylko oddając sterowanie pętli zdarzeń (bez realnego opóźnienia).
+  const yieldNow = () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); });
+  const nap = (ms) => (document.hidden ? yieldNow() : sleep(ms));
   async function pointerClick(el) {
+    clickBusy = true;
     try {
       dg(`start: ${descr(el)} | isConnected=${el && el.isConnected} disabled=${el && el.disabled} type=${el && el.type} form=${!!(el && el.form)} | PointerEvent=${typeof PointerEvent} unsafeWindow=${typeof unsafeWindow} | doc.hidden=${document.hidden} hasFocus=${document.hasFocus()}`);
       await pointerClickInner(el);
     } catch (e) { dg(`WYJĄTEK w pointerClick: ${e && e.name}: ${e && e.message}\n${(e && e.stack || '').split('\n').slice(0, 4).join(' | ')}`); }
+    finally { clickBusy = false; }
   }
   async function pointerClickInner(el) {
     if (!el) { dg('STOP: el=null'); return; }
@@ -706,7 +719,7 @@
       const y0s = Math.round(scrollY), t0s = Date.now();
       autoScrollUntil = t0s + 1500;
       try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch {}
-      await sleep(rr(150, 350));
+      await nap(rr(150, 350));
       tel('tel:auto_scroll', `scrollIntoView ${descr(el)}, y ${y0s} → ${Math.round(scrollY)}, ${Date.now() - t0s} ms`);
     }
     const r = el.getBoundingClientRect();
@@ -745,18 +758,18 @@
       fire(t, 'pointermove', x, y); fire(t, 'mousemove', x, y);
       ptr = { x, y };
       dist += Math.hypot(x - lx, y - ly); lx = x; ly = y;
-      await sleep(rr(8, 25));
+      await nap(rr(8, 25));
     }
     tel('tel:auto_mysz', `${steps} ruchów, ${Math.round(x0)},${Math.round(y0)} → ${Math.round(lx)},${Math.round(ly)}, ${Math.round(dist)} px, ${Date.now() - tMove} ms`);
     // 2) naciśnięcie i zwolnienie w tym samym punkcie (krótkie przytrzymanie ~50–140 ms)
     const x = Math.round(tx), y = Math.round(ty);
     let t = hit(x, y); if (!(t === el || el.contains(t))) t = el;
-    await sleep(rr(40, 120));
+    await nap(rr(40, 120));
     const tDown = Date.now();
     fire(t, 'pointerdown', x, y, { button: 0, buttons: 1, detail: 1 });
     fire(t, 'mousedown', x, y, { button: 0, buttons: 1, detail: 1 });
     try { if (typeof el.focus === 'function') el.focus({ preventScroll: true }); } catch {}
-    await sleep(rr(50, 140));
+    await nap(rr(50, 140));
     fire(t, 'pointerup', x, y, { button: 0, buttons: 0, detail: 1 });
     fire(t, 'mouseup', x, y, { button: 0, buttons: 0, detail: 1 });
     // log przed click – click może od razu zmienić stronę (nawigacja), a wpis ma trafić do bufora
