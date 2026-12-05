@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.22.3
+// @version      5.22.4
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -669,6 +669,15 @@
   // Pełna sekwencja wskaźnika przed kliknięciem (zamiast gołego el.click()): ruch myszy po krzywej do punktu wewnątrz elementu
   // → over/enter → pointerdown/mousedown → (fokus) → pointerup/mouseup → click, wszystko z prawdziwymi współrzędnymi (clientX/Y, screenX/Y).
   // Zdarzenia z dispatchEvent są nadal nieufne (isTrusted=false) – patrz tel:klik.
+  // `view` zdarzeń musi być prawdziwym obiektem Window. W sandboxie Tampermonkey `window` bywa proxy → new MouseEvent(..., {view: window}) rzuca TypeError
+  // (wcześniej połykany – klik „wykonywał się”, ale nic nie dochodziło do strony). Bierzemy unsafeWindow, a gdy nic nie pasuje – zdarzenie bez `view`.
+  const EVENT_VIEW = (() => {
+    for (const w of [typeof unsafeWindow !== 'undefined' ? unsafeWindow : null, window]) {
+      if (!w) continue;
+      try { new MouseEvent('x', { view: w }); return w; } catch {}
+    }
+    return null;
+  })();
   const rr = (a, b) => a + Math.random() * (b - a);
   let ptr = null;   // ostatnia znana pozycja wskaźnika {x,y}
   // ----- DIAGNOSTYKA klika (5.22.1): każdy krok trafia do konsoli ([EKW-diag]) i do dziennika (tel:diag) -----
@@ -699,7 +708,7 @@
     if (!ptr) ptr = { x: rr(0.3, 0.9) * innerWidth, y: rr(0.2, 0.8) * innerHeight };
     const chromeY = Math.max(0, outerHeight - innerHeight);   // wysokość paska przeglądarki – do screenX/Y
     const base = (x, y) => ({
-      bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y,
+      bubbles: true, cancelable: true, composed: true, ...(EVENT_VIEW ? { view: EVENT_VIEW } : {}), clientX: x, clientY: y,
       screenX: Math.round(x + (window.screenX || 0)), screenY: Math.round(y + (window.screenY || 0) + chromeY),
     });
     const fire = (target, type, x, y, extra) => {
