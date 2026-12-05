@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.22.0
+// @version      5.22.4
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -400,7 +400,8 @@
     a.done = true; clearTimeout(a.h); lastFire = Date.now();
     tel('tel:auto_akcja', `${a.label}, spóźnienie względem planu ${lastFire - a.t} ms, widoczność: ${document.visibilityState}`);
     if (nextAct === a) nextAct = null;
-    a.fn();
+    const bad = (e) => logEv('blad', `akcja „${a.label}”: ${e && e.name}: ${e && e.message} | ${String((e && e.stack) || '').split('\n').slice(1, 4).join(' | ').slice(0, 300)}`);
+    try { const r = a.fn(); if (r && typeof r.catch === 'function') r.catch(bad); } catch (e) { bad(e); }
   }
   function schedule(label, ms, fn, shownMs) {
     const now = Date.now();
@@ -416,6 +417,28 @@
     else if (nextAct && !nextAct.done) el.textContent = `⏱ Następna akcja za ${fmtLeft(nextAct.show - Date.now())} – ${nextAct.label}`;
     else el.textContent = '⏳ Trwa bieżący krok (strona w toku)…';
   }, 250);
+  // ===== WATCHDOG (5.22.3): wykrywa zawieszenie na dowolnej stronie i zapisuje pełny stan do dziennika (kw_log, typ „zawieszenie”) =====
+  const diagSnap = () => {
+    const navs = [...document.querySelectorAll('input[type=submit],input[type=button],button')].filter((e) => /^(Okładka|Dział |Powrót|Wyszukaj)/.test((e.value || e.textContent || '').trim()))
+      .map((e) => (e.value || e.textContent).trim() + (e.disabled ? '(dis)' : '')).join('|') || 'BRAK';
+    let strazn = '?'; try { const jq = window.jQuery || (typeof unsafeWindow !== 'undefined' && unsafeWindow.jQuery); if (jq) strazn = [...document.forms].some((f) => jq(f).data('submitted')); } catch {}
+    let st = {}; try { st = JSON.parse(GM_getValue('kw_stats', '{}')); } catch {}
+    return `strona=${location.pathname.replace(/^.*KsiegiWieczyste/, '')} ready=${document.readyState} widoczna=${document.visibilityState} fokus=${document.hasFocus()} auto=${autoOn()} sesja=${!!getSession()} `
+      + `przyciski=[${navs}] strażnik_submitted=${strazn} problem=${pageProblem() || '-'} nextAct=${nextAct ? (nextAct.done ? 'done:' : 'czeka:') + nextAct.label : 'brak'} `
+      + `ostatnia_akcja=${Math.round((Date.now() - lastFire) / 1000)}s temu na_stronie=${Math.round((Date.now() - T0) / 1000)}s autoBusy=${autoBusy} pauza=${st.pauseUntil > Date.now() ? Math.round((st.pauseUntil - Date.now()) / 1000) + 's' : '-'} dziś=${st.n || 0}`;
+  };
+  let wdPrev = Date.now(), wdStuck = 0, wdRep = 0, errN = 0;
+  setInterval(() => {
+    const now = Date.now(), drift = now - wdPrev - 5000; wdPrev = now;
+    if (drift > 3000) logEv('timery-wolne', `setInterval(5 s) spóźniony o ${drift} ms – karta dławiona (widoczna=${document.visibilityState}, fokus=${document.hasFocus()})`);
+    const idle = autoOn() && getSession() && (!nextAct || nextAct.done) && !autoBusy && !(document.querySelector('#wyszukaj') && document.querySelector('#kodWydzialuInput'));
+    if (!idle) { wdStuck = 0; return; }
+    if (!wdStuck) wdStuck = now;
+    if (now - wdStuck >= 45000 && now - lastFire >= 45000 && now - wdRep >= 180000) { wdRep = now; logEv('zawieszenie', `brak zaplanowanej akcji od ${Math.round((now - wdStuck) / 1000)} s | ` + diagSnap()); }
+  }, 5000);
+  window.addEventListener('unhandledrejection', (e) => { if (errN++ < 5) logEv('blad', 'nieobsłużony promise: ' + String((e.reason && (e.reason.stack || e.reason.message)) || e.reason).slice(0, 300)); });
+  window.addEventListener('error', (e) => { if (errN++ < 5) logEv('blad', `błąd JS: ${e.message} @${String(e.filename || '').slice(-40)}:${e.lineno}`); });
+
   // Strażnik zawieszenia: na stronie wyszukiwania, przy włączonym Automacie i bez żadnej zaplanowanej akcji przez 30 s – wznów cykl.
   setInterval(() => {
     if (!GM_getValue('kw_auto', true) || !getSession() || nextAct) return;
@@ -646,10 +669,29 @@
   // Pełna sekwencja wskaźnika przed kliknięciem (zamiast gołego el.click()): ruch myszy po krzywej do punktu wewnątrz elementu
   // → over/enter → pointerdown/mousedown → (fokus) → pointerup/mouseup → click, wszystko z prawdziwymi współrzędnymi (clientX/Y, screenX/Y).
   // Zdarzenia z dispatchEvent są nadal nieufne (isTrusted=false) – patrz tel:klik.
+  // `view` zdarzeń musi być prawdziwym obiektem Window. W sandboxie Tampermonkey `window` bywa proxy → new MouseEvent(..., {view: window}) rzuca TypeError
+  // (wcześniej połykany – klik „wykonywał się”, ale nic nie dochodziło do strony). Bierzemy unsafeWindow, a gdy nic nie pasuje – zdarzenie bez `view`.
+  const EVENT_VIEW = (() => {
+    for (const w of [typeof unsafeWindow !== 'undefined' ? unsafeWindow : null, window]) {
+      if (!w) continue;
+      try { new MouseEvent('x', { view: w }); return w; } catch {}
+    }
+    return null;
+  })();
   const rr = (a, b) => a + Math.random() * (b - a);
   let ptr = null;   // ostatnia znana pozycja wskaźnika {x,y}
+  // ----- DIAGNOSTYKA klika (5.22.1): każdy krok trafia do konsoli ([EKW-diag]) i do dziennika (tel:diag) -----
+  const dg = (msg) => { try { console.log('[EKW-diag]', msg); } catch {} tel('tel:diag', msg); };
   async function pointerClick(el) {
-    if (!el || !el.isConnected || el.disabled) return;
+    try {
+      dg(`start: ${descr(el)} | isConnected=${el && el.isConnected} disabled=${el && el.disabled} type=${el && el.type} form=${!!(el && el.form)} | PointerEvent=${typeof PointerEvent} unsafeWindow=${typeof unsafeWindow} | doc.hidden=${document.hidden} hasFocus=${document.hasFocus()}`);
+      await pointerClickInner(el);
+    } catch (e) { dg(`WYJĄTEK w pointerClick: ${e && e.name}: ${e && e.message}\n${(e && e.stack || '').split('\n').slice(0, 4).join(' | ')}`); }
+  }
+  async function pointerClickInner(el) {
+    if (!el) { dg('STOP: el=null'); return; }
+    if (!el.isConnected) { dg('STOP: element odpięty od DOM (strona się przebudowała?)'); return; }
+    if (el.disabled) { dg('STOP: element ma disabled=true'); return; }
     const vis = () => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth; };
     const tStart = Date.now();
     if (!vis()) {
@@ -666,14 +708,15 @@
     if (!ptr) ptr = { x: rr(0.3, 0.9) * innerWidth, y: rr(0.2, 0.8) * innerHeight };
     const chromeY = Math.max(0, outerHeight - innerHeight);   // wysokość paska przeglądarki – do screenX/Y
     const base = (x, y) => ({
-      bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y,
+      bubbles: true, cancelable: true, composed: true, ...(EVENT_VIEW ? { view: EVENT_VIEW } : {}), clientX: x, clientY: y,
       screenX: Math.round(x + (window.screenX || 0)), screenY: Math.round(y + (window.screenY || 0) + chromeY),
     });
     const fire = (target, type, x, y, extra) => {
       const isPtr = type.startsWith('pointer');
       const init = { ...base(x, y), ...extra };
       if (isPtr) Object.assign(init, { pointerId: 1, pointerType: 'mouse', isPrimary: true, width: 1, height: 1, pressure: (extra && extra.buttons) ? 0.5 : 0 });
-      try { target.dispatchEvent(isPtr ? new PointerEvent(type, init) : new MouseEvent(type, init)); } catch {}
+      try { return target.dispatchEvent(isPtr ? new PointerEvent(type, init) : new MouseEvent(type, init)); }
+      catch (e) { if (!fire.err) fire.err = {}; if (!fire.err[type]) { fire.err[type] = 1; dg(`BŁĄD dispatchEvent(${type}): ${e && e.name}: ${e && e.message}`); } return null; }
     };
     const hit = (x, y) => document.elementFromPoint(x, y) || el;
     // 1) ruch po łagodnej krzywej (kwadratowa Béziera z lekkim łukiem), 8–16 kroków co ~8–25 ms
@@ -710,10 +753,19 @@
     fire(t, 'mouseup', x, y, { button: 0, buttons: 0, detail: 1 });
     // log przed click – click może od razu zmienić stronę (nawigacja), a wpis ma trafić do bufora
     tel('tel:auto_klik', `${descr(el)} @${x},${y}, przytrzymanie ${Date.now() - tDown} ms, całość ${Date.now() - tStart} ms`);
-    fire(t, 'click', x, y, { button: 0, buttons: 0, detail: 1 });   // click z współrzędnymi; wywołuje też domyślną akcję przycisku/linku
+    // diagnostyka: czy click dotarł do elementu, czy ktoś zrobił preventDefault, co leży pod punktem kliknięcia
+    const rc = el.getBoundingClientRect(), under = document.elementFromPoint(x, y);
+    dg(`przed click: punkt ${x},${y} | rect el ${Math.round(rc.left)},${Math.round(rc.top)} ${Math.round(rc.width)}x${Math.round(rc.height)} | okno ${innerWidth}x${innerHeight} | pod punktem: ${descr(under)} | trafia w el: ${under === el || el.contains(under)} | target eventu: ${descr(t)}`);
+    let got = null;
+    const spy = (e) => { got = { trusted: e.isTrusted, target: descr(e.target), phase: e.eventPhase, prevented: e.defaultPrevented }; };
+    document.addEventListener('click', spy, true);
+    const urlBefore = location.href, ok = fire(t, 'click', x, y, { button: 0, buttons: 0, detail: 1 });   // click z współrzędnymi; wywołuje też domyślną akcję przycisku/linku
+    document.removeEventListener('click', spy, true);
+    dg(`po click: dispatchEvent zwrócił ${ok} (false = ktoś zrobił preventDefault, null = wyjątek) | event dotarł: ${got ? JSON.stringify(got) : 'NIE – brak zdarzenia click w dokumencie'}`);
+    setTimeout(() => dg(`+2.5 s po click: ${location.href === urlBefore ? 'URL bez zmian' : 'URL zmieniony → ' + location.href} | el.isConnected=${el.isConnected}`), 2500);
     ptr = { x, y };
   }
-  const clickLater = (el) => { if (!autoOn()) return; const ms = humanDelay(); logEv('klik', `${(el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 40)} za ${ms} ms`); schedule('klik: ' + (el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 30), ms, () => pointerClick(el)); };
+  const clickLater = (el) => { if (!autoOn()) { logEv('diag', 'klik pominięty (Automat wyłączony): ' + descr(el)); return; } const ms = humanDelay(); logEv('klik', `${(el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 40)} za ${ms} ms`); schedule('klik: ' + (el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 30), ms, () => pointerClick(el)); };
   const DZ_ORDER = ['Dział I-O', 'Dział I-Sp', 'Dział II', 'Dział III', 'Dział IV'];
   // następna dostępna zakładka działu po bieżącym (pomija brakujące); null = to był ostatni
   const nextDzial = (cur) => {
@@ -728,7 +780,9 @@
   // Po wejściu na stronę księgi (z przyciskami) klika sam „Przeglądanie zupełnej treści KW” – dopiero po zapisie nagłówka, żeby nawigacja nie przerwała requestu.
   // (Wcześniej: #przyciskWydrukZwykly = aktualna treść.)
   const autoOpenCurrent = () => {
-    const btn = document.querySelector('button#przyciskWydrukZupelny');
+    const btn = document.querySelector('button#przyciskWydrukZupelny') || document.querySelector('button[name=przyciskWydrukZupelny]');
+    const kand = [...document.querySelectorAll('button,input[type=submit],input[type=button],a')].filter((e) => /zupełn/i.test(e.value || e.textContent || '')).map((e) => descr(e) + ` (id=${e.id || '-'} name=${e.name || '-'} type=${e.type || '-'} dis=${!!e.disabled} form=${e.form ? (e.form.action || '').replace(/^.*\//, '') + ' target=' + (e.form.target || '-') : '-'})`);
+    dg(`autoOpenCurrent: auto=${autoOn()} btn=${btn ? descr(btn) : 'BRAK'} disabled=${btn && btn.disabled} | kandydaci „zupełn”: ${kand.join(' ; ') || 'brak'}`);
     if (!btn || btn.disabled) return;
     clickLater(btn);
   };
@@ -773,6 +827,7 @@
     try { await save(r); }
     finally {
       const nx = nextDzial(r.dzial);
+      logEv('diag', `po zapisie „${r.dzial}”: następny krok = ${nx ? descr(nx) : 'brak (ostatni dział → powrót)'}`);
       if (nx) clickLater(nx);
       else {
         GM_setValue('kw_flow_done', JSON.stringify({ numer: r.numer, t: Date.now() }));
