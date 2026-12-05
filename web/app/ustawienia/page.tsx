@@ -8,7 +8,7 @@ import { GRUPY_KOLEJNOSCI, KOLUMNY, KOLUMNY_DOMYSLNE, bladPL, type Ustawienia } 
 type Num = { k: keyof Ustawienia; l: string; min: number; max: number; unit?: string; hint?: string };
 const LIMITY: Num[] = [
   { k: 'limit_dzienny', l: 'Limit ksiąg na dobę', min: 1, max: 300, hint: 'maks. 300' },
-  { k: 'przerwa_co', l: 'Przerwa co N ksiąg', min: 1, max: 10, hint: 'maks. 10' },
+  { k: 'przerwa_co', l: 'Przerwa co N ksiąg', min: 0, max: 10, hint: '0 = bez przerw, maks. 10' },
   { k: 'odstep_min_s', l: 'Odstęp między księgami – min.', min: 30, max: 3600, unit: 's', hint: 'min. 30 s' },
   { k: 'odstep_max_s', l: 'Odstęp między księgami – maks.', min: 30, max: 3600, unit: 's' },
   { k: 'przerwa_min_s', l: 'Długość przerwy – min.', min: 180, max: 7200, unit: 's', hint: 'min. 180 s' },

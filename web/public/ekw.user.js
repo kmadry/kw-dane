@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.20.0
+// @version      5.20.1
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -142,7 +142,7 @@
   function sanitizeCfg(c) {
     c = c && typeof c === 'object' ? c : {};
     const o = {
-      limit_dzienny: clampN(c.limit_dzienny, 1, 300, 300), przerwa_co: clampN(c.przerwa_co, 1, 10, 10),
+      limit_dzienny: clampN(c.limit_dzienny, 1, 300, 300), przerwa_co: clampN(c.przerwa_co, 0, 10, 10),
       przerwa_min_s: clampN(c.przerwa_min_s, 180, 7200, 180), przerwa_max_s: clampN(c.przerwa_max_s, 180, 7200, 360),
       odstep_min_s: clampN(c.odstep_min_s, 30, 3600, 30), odstep_max_s: clampN(c.odstep_max_s, 30, 3600, 90),
       tylko_priorytetowe: c.tylko_priorytetowe === true, okno_aktywne: c.okno_aktywne === true,
@@ -526,7 +526,7 @@
   // Wartości z panelu (getCfg, przycięte do granic z 5.19.0); maxStreak jest stały.
   const LIM = {
     get perDay() { return getCfg().limit_dzienny; },            // max ksiąg rozpoczętych w ciągu doby
-    get breakEvery() { return getCfg().przerwa_co; },           // co tyle ksiąg – dłuższa przerwa
+    get breakEvery() { return getCfg().przerwa_co; },           // co tyle ksiąg – dłuższa przerwa (0 = bez przerw; odstęp między księgami nadal obowiązuje)
     get breakMs() { const c = getCfg(); return [c.przerwa_min_s * 1e3, c.przerwa_max_s * 1e3]; },
     get gapMs() { const c = getCfg(); return [c.odstep_min_s * 1e3, c.odstep_max_s * 1e3]; },   // odstęp między księgami
     maxStreak: 3,           // tyle ksiąg pod rząd bez zapisu = stop
@@ -566,7 +566,7 @@
     const gap = st.last + rnd(LIM.gapMs) - now;
     if (gap > 0) { logEv('odstep', `czekam ${Math.ceil(gap / 1000)} s`); schedule('następna księga', gap, autoNext); say(`Odstęp między księgami – ${Math.ceil(gap / 1000)} s.`); return false; }
     st.n++; st.sinceBreak++; st.last = now;
-    if (st.sinceBreak >= LIM.breakEvery) { st.sinceBreak = 0; st.pauseUntil = now + rnd(LIM.breakMs); logEv('pauza', `start przerwy ${fmtMin(st.pauseUntil - now)}`); }
+    if (LIM.breakEvery > 0 && st.sinceBreak >= LIM.breakEvery) { st.sinceBreak = 0; st.pauseUntil = now + rnd(LIM.breakMs); logEv('pauza', `start przerwy ${fmtMin(st.pauseUntil - now)}`); }
     GM_setValue('kw_stats', JSON.stringify(st));
     GM_setValue('kw_streak', (GM_getValue('kw_streak', 0) || 0) + 1);
     return true;
