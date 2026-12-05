@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.22.2
+// @version      5.22.3
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -400,7 +400,8 @@
     a.done = true; clearTimeout(a.h); lastFire = Date.now();
     tel('tel:auto_akcja', `${a.label}, spóźnienie względem planu ${lastFire - a.t} ms, widoczność: ${document.visibilityState}`);
     if (nextAct === a) nextAct = null;
-    a.fn();
+    const bad = (e) => logEv('blad', `akcja „${a.label}”: ${e && e.name}: ${e && e.message} | ${String((e && e.stack) || '').split('\n').slice(1, 4).join(' | ').slice(0, 300)}`);
+    try { const r = a.fn(); if (r && typeof r.catch === 'function') r.catch(bad); } catch (e) { bad(e); }
   }
   function schedule(label, ms, fn, shownMs) {
     const now = Date.now();
@@ -416,6 +417,28 @@
     else if (nextAct && !nextAct.done) el.textContent = `⏱ Następna akcja za ${fmtLeft(nextAct.show - Date.now())} – ${nextAct.label}`;
     else el.textContent = '⏳ Trwa bieżący krok (strona w toku)…';
   }, 250);
+  // ===== WATCHDOG (5.22.3): wykrywa zawieszenie na dowolnej stronie i zapisuje pełny stan do dziennika (kw_log, typ „zawieszenie”) =====
+  const diagSnap = () => {
+    const navs = [...document.querySelectorAll('input[type=submit],input[type=button],button')].filter((e) => /^(Okładka|Dział |Powrót|Wyszukaj)/.test((e.value || e.textContent || '').trim()))
+      .map((e) => (e.value || e.textContent).trim() + (e.disabled ? '(dis)' : '')).join('|') || 'BRAK';
+    let strazn = '?'; try { const jq = window.jQuery || (typeof unsafeWindow !== 'undefined' && unsafeWindow.jQuery); if (jq) strazn = [...document.forms].some((f) => jq(f).data('submitted')); } catch {}
+    let st = {}; try { st = JSON.parse(GM_getValue('kw_stats', '{}')); } catch {}
+    return `strona=${location.pathname.replace(/^.*KsiegiWieczyste/, '')} ready=${document.readyState} widoczna=${document.visibilityState} fokus=${document.hasFocus()} auto=${autoOn()} sesja=${!!getSession()} `
+      + `przyciski=[${navs}] strażnik_submitted=${strazn} problem=${pageProblem() || '-'} nextAct=${nextAct ? (nextAct.done ? 'done:' : 'czeka:') + nextAct.label : 'brak'} `
+      + `ostatnia_akcja=${Math.round((Date.now() - lastFire) / 1000)}s temu na_stronie=${Math.round((Date.now() - T0) / 1000)}s autoBusy=${autoBusy} pauza=${st.pauseUntil > Date.now() ? Math.round((st.pauseUntil - Date.now()) / 1000) + 's' : '-'} dziś=${st.n || 0}`;
+  };
+  let wdPrev = Date.now(), wdStuck = 0, wdRep = 0, errN = 0;
+  setInterval(() => {
+    const now = Date.now(), drift = now - wdPrev - 5000; wdPrev = now;
+    if (drift > 3000) logEv('timery-wolne', `setInterval(5 s) spóźniony o ${drift} ms – karta dławiona (widoczna=${document.visibilityState}, fokus=${document.hasFocus()})`);
+    const idle = autoOn() && getSession() && (!nextAct || nextAct.done) && !autoBusy && !(document.querySelector('#wyszukaj') && document.querySelector('#kodWydzialuInput'));
+    if (!idle) { wdStuck = 0; return; }
+    if (!wdStuck) wdStuck = now;
+    if (now - wdStuck >= 45000 && now - lastFire >= 45000 && now - wdRep >= 180000) { wdRep = now; logEv('zawieszenie', `brak zaplanowanej akcji od ${Math.round((now - wdStuck) / 1000)} s | ` + diagSnap()); }
+  }, 5000);
+  window.addEventListener('unhandledrejection', (e) => { if (errN++ < 5) logEv('blad', 'nieobsłużony promise: ' + String((e.reason && (e.reason.stack || e.reason.message)) || e.reason).slice(0, 300)); });
+  window.addEventListener('error', (e) => { if (errN++ < 5) logEv('blad', `błąd JS: ${e.message} @${String(e.filename || '').slice(-40)}:${e.lineno}`); });
+
   // Strażnik zawieszenia: na stronie wyszukiwania, przy włączonym Automacie i bez żadnej zaplanowanej akcji przez 30 s – wznów cykl.
   setInterval(() => {
     if (!GM_getValue('kw_auto', true) || !getSession() || nextAct) return;
@@ -733,7 +756,7 @@
     setTimeout(() => dg(`+2.5 s po click: ${location.href === urlBefore ? 'URL bez zmian' : 'URL zmieniony → ' + location.href} | el.isConnected=${el.isConnected}`), 2500);
     ptr = { x, y };
   }
-  const clickLater = (el) => { if (!autoOn()) return; const ms = humanDelay(); logEv('klik', `${(el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 40)} za ${ms} ms`); schedule('klik: ' + (el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 30), ms, () => pointerClick(el)); };
+  const clickLater = (el) => { if (!autoOn()) { logEv('diag', 'klik pominięty (Automat wyłączony): ' + descr(el)); return; } const ms = humanDelay(); logEv('klik', `${(el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 40)} za ${ms} ms`); schedule('klik: ' + (el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 30), ms, () => pointerClick(el)); };
   const DZ_ORDER = ['Dział I-O', 'Dział I-Sp', 'Dział II', 'Dział III', 'Dział IV'];
   // następna dostępna zakładka działu po bieżącym (pomija brakujące); null = to był ostatni
   const nextDzial = (cur) => {
@@ -795,6 +818,7 @@
     try { await save(r); }
     finally {
       const nx = nextDzial(r.dzial);
+      logEv('diag', `po zapisie „${r.dzial}”: następny krok = ${nx ? descr(nx) : 'brak (ostatni dział → powrót)'}`);
       if (nx) clickLater(nx);
       else {
         GM_setValue('kw_flow_done', JSON.stringify({ numer: r.numer, t: Date.now() }));
