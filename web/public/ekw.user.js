@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.22.6
+// @version      5.22.7
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -411,6 +411,13 @@
     nextAct = act;
   }
   setInterval(() => { if (nextAct && !nextAct.done && Date.now() >= nextAct.t) fireAct(nextAct); }, 1000);
+  // Tick z Web Workera: timery strony (setTimeout/setInterval) są w ukrytej karcie dławione (≥1 s, po kilku minutach nawet 1/min), a worker – nie.
+  // Zaplanowaną akcję odpalamy według zegara (Date.now), więc nie czeka na dławiony timer. Gdy worker jest zablokowany (CSP), zostaje setTimeout + setInterval powyżej.
+  try {
+    const wk = new Worker(URL.createObjectURL(new Blob(['setInterval(function(){postMessage(0)},500)'], { type: 'text/javascript' })));
+    wk.onmessage = () => { if (nextAct && !nextAct.done && Date.now() >= nextAct.t) fireAct(nextAct); };
+    wk.onerror = (e) => { logEv('diag', 'Worker tick: błąd ' + (e && e.message)); try { wk.terminate(); } catch {} };
+  } catch (e) { logEv('diag', 'Worker tick niedostępny (CSP?): ' + (e && e.message)); }
   const fmtLeft = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return s >= 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} min` : `${s} s`; };
   setInterval(() => {
     const el = $('ekw-next'); if (!el) return;
