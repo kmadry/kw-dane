@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.22.7
+// @version      5.22.8
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -358,11 +358,16 @@
   setInterval(() => { if (sc1 && Date.now() - sc1.t0 >= 1000) { tel('tel:scroll', `scroll×${sc1.n} kółko×${sc1.w}, y ${sc1.y0} → ${Math.round(scrollY)}`); sc1 = null; } }, 1000);
 
   // 6) kliknięcia: zaufane i niezaufane (automat), z kontekstem ruchu myszy przed kliknięciem
+  // + czas przytrzymania (pointerdown → pointerup) i odstęp od poprzedniego kliku tego samego rodzaju (zaufane / niezaufane)
+  let pDown = 0, pUp = 0, pTr = null; const lastClickAt = { z: 0, n: 0 };
+  document.addEventListener('pointerdown', (e) => { pDown = Date.now(); pTr = e.isTrusted; }, { capture: true, passive: true });
+  document.addEventListener('pointerup', () => { pUp = Date.now(); }, { capture: true, passive: true });
   document.addEventListener('click', (e) => {
     const t = e.target && e.target.closest ? (e.target.closest('a,button,input,select,label,summary,[onclick]') || e.target) : e.target;
     const now = Date.now();
     e.isTrusted ? (trusted(), cnt.klik++) : cnt.klikNiezaufane++;
-    tel('tel:klik', `${e.isTrusted ? 'zaufane' : 'NIEZAUFANE'} ${descr(t)} @${Math.round(e.clientX)},${Math.round(e.clientY)} screen ${e.screenX},${e.screenY} detail=${e.detail} typ=${e.pointerType || '?'} od ostatniego ruchu myszy: ${lastMove ? now - lastMove + ' ms' : 'brak'}, ruchów w 5 s: ${moves5.length}`);
+    tel('tel:klik', `${e.isTrusted ? 'zaufane' : 'NIEZAUFANE'} ${descr(t)} @${Math.round(e.clientX)},${Math.round(e.clientY)} screen ${e.screenX},${e.screenY} detail=${e.detail} typ=${e.pointerType || '?'} od ostatniego ruchu myszy: ${lastMove ? now - lastMove + ' ms' : 'brak'}, ruchów w 5 s: ${moves5.length}, przytrzymanie: ${pDown && pTr === e.isTrusted && pUp >= pDown && now - pUp < 2000 ? pUp - pDown + ' ms' : 'brak'}, od poprzedniego kliku: ${lastClickAt[e.isTrusted ? 'z' : 'n'] ? now - lastClickAt[e.isTrusted ? 'z' : 'n'] + ' ms' : 'brak'}`);
+    lastClickAt[e.isTrusted ? 'z' : 'n'] = now;
   }, true);
   document.addEventListener('keydown', (e) => { if (e.isTrusted) { trusted(); cnt.znaki++; } }, true);
   ['touchstart', 'pointerdown'].forEach((ev) => document.addEventListener(ev, (e) => { if (e.isTrusted) { cnt.dotyk++; trusted(); } }, { capture: true, passive: true }));
