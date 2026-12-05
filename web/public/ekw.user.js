@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.20.2
+// @version      5.21.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -637,7 +637,64 @@
     if (Math.random() < 0.1) ms += 5000 + Math.random() * 10000;     // czasem dłuższa „chwila zastanowienia” (+5–15 s)
     return Math.round(ms);
   };
-  const clickLater = (el) => { if (!autoOn()) return; const ms = humanDelay(); logEv('klik', `${(el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 40)} za ${ms} ms`); schedule('klik: ' + (el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 30), ms, () => el.click()); };
+  // Pełna sekwencja wskaźnika przed kliknięciem (zamiast gołego el.click()): ruch myszy po krzywej do punktu wewnątrz elementu
+  // → over/enter → pointerdown/mousedown → (fokus) → pointerup/mouseup → click, wszystko z prawdziwymi współrzędnymi (clientX/Y, screenX/Y).
+  // Zdarzenia z dispatchEvent są nadal nieufne (isTrusted=false) – patrz tel:klik.
+  const rr = (a, b) => a + Math.random() * (b - a);
+  let ptr = null;   // ostatnia znana pozycja wskaźnika {x,y}
+  async function pointerClick(el) {
+    if (!el || !el.isConnected || el.disabled) return;
+    const vis = () => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth; };
+    if (!vis()) { try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch {} await sleep(rr(150, 350)); }
+    const r = el.getBoundingClientRect();
+    const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+    // punkt docelowy: środkowe ~60% elementu, w obrębie okna
+    const tx = clamp(r.left + r.width * rr(0.2, 0.8), 1, innerWidth - 1), ty = clamp(r.top + r.height * rr(0.2, 0.8), 1, innerHeight - 1);
+    if (!ptr) ptr = { x: rr(0.3, 0.9) * innerWidth, y: rr(0.2, 0.8) * innerHeight };
+    const chromeY = Math.max(0, outerHeight - innerHeight);   // wysokość paska przeglądarki – do screenX/Y
+    const base = (x, y) => ({
+      bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y,
+      screenX: Math.round(x + (window.screenX || 0)), screenY: Math.round(y + (window.screenY || 0) + chromeY),
+    });
+    const fire = (target, type, x, y, extra) => {
+      const isPtr = type.startsWith('pointer');
+      const init = { ...base(x, y), ...extra };
+      if (isPtr) Object.assign(init, { pointerId: 1, pointerType: 'mouse', isPrimary: true, width: 1, height: 1, pressure: (extra && extra.buttons) ? 0.5 : 0 });
+      try { target.dispatchEvent(isPtr ? new PointerEvent(type, init) : new MouseEvent(type, init)); } catch {}
+    };
+    const hit = (x, y) => document.elementFromPoint(x, y) || el;
+    // 1) ruch po łagodnej krzywej (kwadratowa Béziera z lekkim łukiem), 8–16 kroków co ~8–25 ms
+    const steps = Math.round(rr(8, 16)), x0 = ptr.x, y0 = ptr.y;
+    const d = Math.hypot(tx - x0, ty - y0), bow = rr(-0.15, 0.15) * d;
+    const cx = (x0 + tx) / 2 - (ty - y0) / (d || 1) * bow, cy = (y0 + ty) / 2 + (tx - x0) / (d || 1) * bow;
+    let prev = null;
+    for (let i = 1; i <= steps; i++) {
+      const u = i / steps, k = u * u * (3 - 2 * u);   // wygładzenie start/stop
+      const x = Math.round((1 - k) * (1 - k) * x0 + 2 * (1 - k) * k * cx + k * k * tx), y = Math.round((1 - k) * (1 - k) * y0 + 2 * (1 - k) * k * cy + k * k * ty);
+      const t = hit(x, y);
+      if (t !== prev) {
+        if (prev) { fire(prev, 'pointerout', x, y); fire(prev, 'mouseout', x, y); }
+        fire(t, 'pointerover', x, y); fire(t, 'mouseover', x, y); fire(t, 'pointerenter', x, y, { bubbles: false }); fire(t, 'mouseenter', x, y, { bubbles: false });
+        prev = t;
+      }
+      fire(t, 'pointermove', x, y); fire(t, 'mousemove', x, y);
+      ptr = { x, y };
+      await sleep(rr(8, 25));
+    }
+    // 2) naciśnięcie i zwolnienie w tym samym punkcie (krótkie przytrzymanie ~50–140 ms)
+    const x = Math.round(tx), y = Math.round(ty);
+    let t = hit(x, y); if (!(t === el || el.contains(t))) t = el;
+    await sleep(rr(40, 120));
+    fire(t, 'pointerdown', x, y, { button: 0, buttons: 1, detail: 1 });
+    fire(t, 'mousedown', x, y, { button: 0, buttons: 1, detail: 1 });
+    try { if (typeof el.focus === 'function') el.focus({ preventScroll: true }); } catch {}
+    await sleep(rr(50, 140));
+    fire(t, 'pointerup', x, y, { button: 0, buttons: 0, detail: 1 });
+    fire(t, 'mouseup', x, y, { button: 0, buttons: 0, detail: 1 });
+    fire(t, 'click', x, y, { button: 0, buttons: 0, detail: 1 });   // click z współrzędnymi; wywołuje też domyślną akcję przycisku/linku
+    ptr = { x, y };
+  }
+  const clickLater = (el) => { if (!autoOn()) return; const ms = humanDelay(); logEv('klik', `${(el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 40)} za ${ms} ms`); schedule('klik: ' + (el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 30), ms, () => pointerClick(el)); };
   const DZ_ORDER = ['Dział I-O', 'Dział I-Sp', 'Dział II', 'Dział III', 'Dział IV'];
   // następna dostępna zakładka działu po bieżącym (pomija brakujące); null = to był ostatni
   const nextDzial = (cur) => {
