@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.22.1
+// @version      5.22.2
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -748,7 +748,9 @@
   // Po wejściu na stronę księgi (z przyciskami) klika sam „Przeglądanie zupełnej treści KW” – dopiero po zapisie nagłówka, żeby nawigacja nie przerwała requestu.
   // (Wcześniej: #przyciskWydrukZwykly = aktualna treść.)
   const autoOpenCurrent = () => {
-    const btn = document.querySelector('button#przyciskWydrukZupelny');
+    const btn = document.querySelector('button#przyciskWydrukZupelny') || document.querySelector('button[name=przyciskWydrukZupelny]');
+    const kand = [...document.querySelectorAll('button,input[type=submit],input[type=button],a')].filter((e) => /zupełn/i.test(e.value || e.textContent || '')).map((e) => descr(e) + ` (id=${e.id || '-'} name=${e.name || '-'} type=${e.type || '-'} dis=${!!e.disabled} form=${e.form ? (e.form.action || '').replace(/^.*\//, '') + ' target=' + (e.form.target || '-') : '-'})`);
+    dg(`autoOpenCurrent: auto=${autoOn()} btn=${btn ? descr(btn) : 'BRAK'} disabled=${btn && btn.disabled} | kandydaci „zupełn”: ${kand.join(' ; ') || 'brak'}`);
     if (!btn || btn.disabled) return;
     clickLater(btn);
   };
