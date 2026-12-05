@@ -12,7 +12,7 @@ export type Ustawienia = {
 
 // Wartości domyślne = stałe skryptu 5.19.0; granice (CHECK w bazie) nie pozwalają ich poluzować.
 export const DOMYSLNE: Omit<Ustawienia, 'org_id'> = {
-  limit_dzienny: 300, przerwa_co: 10, przerwa_min_s: 180, przerwa_max_s: 360, odstep_min_s: 30, odstep_max_s: 90,
+  limit_dzienny: 0, przerwa_co: 10, przerwa_min_s: 180, przerwa_max_s: 360, odstep_min_s: 30, odstep_max_s: 90,
   tylko_priorytetowe: false, okno_aktywne: false, okno_od: 8, okno_do: 20, kolejnosc_grupy: [0, 1, 2, 3, 4], wyglad: {}, widoki: [],
 };
 export const GRUPY_KOLEJNOSCI: Record<number, string> = {
