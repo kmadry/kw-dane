@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.22.0
+// @version      5.22.1
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -648,8 +648,18 @@
   // Zdarzenia z dispatchEvent są nadal nieufne (isTrusted=false) – patrz tel:klik.
   const rr = (a, b) => a + Math.random() * (b - a);
   let ptr = null;   // ostatnia znana pozycja wskaźnika {x,y}
+  // ----- DIAGNOSTYKA klika (5.22.1): każdy krok trafia do konsoli ([EKW-diag]) i do dziennika (tel:diag) -----
+  const dg = (msg) => { try { console.log('[EKW-diag]', msg); } catch {} tel('tel:diag', msg); };
   async function pointerClick(el) {
-    if (!el || !el.isConnected || el.disabled) return;
+    try {
+      dg(`start: ${descr(el)} | isConnected=${el && el.isConnected} disabled=${el && el.disabled} type=${el && el.type} form=${!!(el && el.form)} | PointerEvent=${typeof PointerEvent} unsafeWindow=${typeof unsafeWindow} | doc.hidden=${document.hidden} hasFocus=${document.hasFocus()}`);
+      await pointerClickInner(el);
+    } catch (e) { dg(`WYJĄTEK w pointerClick: ${e && e.name}: ${e && e.message}\n${(e && e.stack || '').split('\n').slice(0, 4).join(' | ')}`); }
+  }
+  async function pointerClickInner(el) {
+    if (!el) { dg('STOP: el=null'); return; }
+    if (!el.isConnected) { dg('STOP: element odpięty od DOM (strona się przebudowała?)'); return; }
+    if (el.disabled) { dg('STOP: element ma disabled=true'); return; }
     const vis = () => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth; };
     const tStart = Date.now();
     if (!vis()) {
@@ -673,7 +683,8 @@
       const isPtr = type.startsWith('pointer');
       const init = { ...base(x, y), ...extra };
       if (isPtr) Object.assign(init, { pointerId: 1, pointerType: 'mouse', isPrimary: true, width: 1, height: 1, pressure: (extra && extra.buttons) ? 0.5 : 0 });
-      try { target.dispatchEvent(isPtr ? new PointerEvent(type, init) : new MouseEvent(type, init)); } catch {}
+      try { return target.dispatchEvent(isPtr ? new PointerEvent(type, init) : new MouseEvent(type, init)); }
+      catch (e) { if (!fire.err) fire.err = {}; if (!fire.err[type]) { fire.err[type] = 1; dg(`BŁĄD dispatchEvent(${type}): ${e && e.name}: ${e && e.message}`); } return null; }
     };
     const hit = (x, y) => document.elementFromPoint(x, y) || el;
     // 1) ruch po łagodnej krzywej (kwadratowa Béziera z lekkim łukiem), 8–16 kroków co ~8–25 ms
@@ -710,7 +721,16 @@
     fire(t, 'mouseup', x, y, { button: 0, buttons: 0, detail: 1 });
     // log przed click – click może od razu zmienić stronę (nawigacja), a wpis ma trafić do bufora
     tel('tel:auto_klik', `${descr(el)} @${x},${y}, przytrzymanie ${Date.now() - tDown} ms, całość ${Date.now() - tStart} ms`);
-    fire(t, 'click', x, y, { button: 0, buttons: 0, detail: 1 });   // click z współrzędnymi; wywołuje też domyślną akcję przycisku/linku
+    // diagnostyka: czy click dotarł do elementu, czy ktoś zrobił preventDefault, co leży pod punktem kliknięcia
+    const rc = el.getBoundingClientRect(), under = document.elementFromPoint(x, y);
+    dg(`przed click: punkt ${x},${y} | rect el ${Math.round(rc.left)},${Math.round(rc.top)} ${Math.round(rc.width)}x${Math.round(rc.height)} | okno ${innerWidth}x${innerHeight} | pod punktem: ${descr(under)} | trafia w el: ${under === el || el.contains(under)} | target eventu: ${descr(t)}`);
+    let got = null;
+    const spy = (e) => { got = { trusted: e.isTrusted, target: descr(e.target), phase: e.eventPhase, prevented: e.defaultPrevented }; };
+    document.addEventListener('click', spy, true);
+    const urlBefore = location.href, ok = fire(t, 'click', x, y, { button: 0, buttons: 0, detail: 1 });   // click z współrzędnymi; wywołuje też domyślną akcję przycisku/linku
+    document.removeEventListener('click', spy, true);
+    dg(`po click: dispatchEvent zwrócił ${ok} (false = ktoś zrobił preventDefault, null = wyjątek) | event dotarł: ${got ? JSON.stringify(got) : 'NIE – brak zdarzenia click w dokumencie'}`);
+    setTimeout(() => dg(`+2.5 s po click: ${location.href === urlBefore ? 'URL bez zmian' : 'URL zmieniony → ' + location.href} | el.isConnected=${el.isConnected}`), 2500);
     ptr = { x, y };
   }
   const clickLater = (el) => { if (!autoOn()) return; const ms = humanDelay(); logEv('klik', `${(el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 40)} za ${ms} ms`); schedule('klik: ' + (el.id || el.name || el.value || el.textContent || el.tagName || '').toString().trim().slice(0, 30), ms, () => pointerClick(el)); };
