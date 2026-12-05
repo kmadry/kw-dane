@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.21.0
+// @version      5.22.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -344,8 +344,10 @@
 
   // 5) przewijanie i kółko: agregat co 1 s
   let sc1 = null;
+  let autoScrollUntil = 0;   // do tego momentu przewijanie pochodzi od automatu (scrollIntoView) – nie liczymy go jako ruchu człowieka
   const scrollTick = (kind, e) => {
     if (e && e.isTrusted === false) return;
+    if (Date.now() < autoScrollUntil) return;
     trusted(); cnt[kind]++;
     if (!sc1) sc1 = { n: 0, w: 0, y0: Math.round(scrollY), t0: Date.now() };
     kind === 'wheel' ? sc1.w++ : sc1.n++;
@@ -396,6 +398,7 @@
   function fireAct(a) {
     if (a.done) return;
     a.done = true; clearTimeout(a.h); lastFire = Date.now();
+    tel('tel:auto_akcja', `${a.label}, spóźnienie względem planu ${lastFire - a.t} ms, widoczność: ${document.visibilityState}`);
     if (nextAct === a) nextAct = null;
     a.fn();
   }
@@ -519,15 +522,18 @@
   }
   $('ekw-findgo').onclick = findBooks;
   $('ekw-find').onkeydown = (e) => { if (e.key === 'Enter') findBooks(); };
-  function fillNext() {
+  function fillNext(src = 'panel') {
     const next = effQueue()[0];
     if (!next) return null;
     const [w, nr, c] = next.split('/');
-    const set = (el, v) => { if (!el) return; el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
+    const filled = [];
+    // do telemetrii tylko nazwa pola i długość wpisanej wartości (bez samej wartości)
+    const set = (el, v) => { if (!el) return; el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); filled.push(`${descr(el)} (${String(v).length} zn.)`); };
     set(document.querySelector('#kodWydzialuInput'), w);
     set(document.querySelector('#kodWydzialu'), w);
     set(document.querySelector('input[name=numerKw]'), nr);
     set(document.querySelector('#cyfraKontrolna'), c);
+    tel('tel:auto_wpis', `${src}: ${filled.length} pól: ${filled.join(', ')}`);
     return next;
   }
   $('ekw-fill').onclick = () => {
@@ -604,7 +610,7 @@
     const btn = document.querySelector('#wyszukaj');
     if (!btn || !document.querySelector('#kodWydzialuInput')) return;
     await refresh(true);
-    const next = fillNext();
+    const next = fillNext('automat');
     if (!next) { say('Kolejka pusta – wszystkie księgi uzupełnione.'); schedule('ponowne sprawdzenie kolejki', 10 * 60e3, autoNext); return; }
     if (!canStartBook()) return;
     const tries = getTries(), t = tries[next];
@@ -645,7 +651,14 @@
   async function pointerClick(el) {
     if (!el || !el.isConnected || el.disabled) return;
     const vis = () => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth; };
-    if (!vis()) { try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch {} await sleep(rr(150, 350)); }
+    const tStart = Date.now();
+    if (!vis()) {
+      const y0s = Math.round(scrollY), t0s = Date.now();
+      autoScrollUntil = t0s + 1500;
+      try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch {}
+      await sleep(rr(150, 350));
+      tel('tel:auto_scroll', `scrollIntoView ${descr(el)}, y ${y0s} → ${Math.round(scrollY)}, ${Date.now() - t0s} ms`);
+    }
     const r = el.getBoundingClientRect();
     const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
     // punkt docelowy: środkowe ~60% elementu, w obrębie okna
@@ -667,7 +680,8 @@
     const steps = Math.round(rr(8, 16)), x0 = ptr.x, y0 = ptr.y;
     const d = Math.hypot(tx - x0, ty - y0), bow = rr(-0.15, 0.15) * d;
     const cx = (x0 + tx) / 2 - (ty - y0) / (d || 1) * bow, cy = (y0 + ty) / 2 + (tx - x0) / (d || 1) * bow;
-    let prev = null;
+    let prev = null, dist = 0, lx = x0, ly = y0;
+    const tMove = Date.now();
     for (let i = 1; i <= steps; i++) {
       const u = i / steps, k = u * u * (3 - 2 * u);   // wygładzenie start/stop
       const x = Math.round((1 - k) * (1 - k) * x0 + 2 * (1 - k) * k * cx + k * k * tx), y = Math.round((1 - k) * (1 - k) * y0 + 2 * (1 - k) * k * cy + k * k * ty);
@@ -679,18 +693,23 @@
       }
       fire(t, 'pointermove', x, y); fire(t, 'mousemove', x, y);
       ptr = { x, y };
+      dist += Math.hypot(x - lx, y - ly); lx = x; ly = y;
       await sleep(rr(8, 25));
     }
+    tel('tel:auto_mysz', `${steps} ruchów, ${Math.round(x0)},${Math.round(y0)} → ${Math.round(lx)},${Math.round(ly)}, ${Math.round(dist)} px, ${Date.now() - tMove} ms`);
     // 2) naciśnięcie i zwolnienie w tym samym punkcie (krótkie przytrzymanie ~50–140 ms)
     const x = Math.round(tx), y = Math.round(ty);
     let t = hit(x, y); if (!(t === el || el.contains(t))) t = el;
     await sleep(rr(40, 120));
+    const tDown = Date.now();
     fire(t, 'pointerdown', x, y, { button: 0, buttons: 1, detail: 1 });
     fire(t, 'mousedown', x, y, { button: 0, buttons: 1, detail: 1 });
     try { if (typeof el.focus === 'function') el.focus({ preventScroll: true }); } catch {}
     await sleep(rr(50, 140));
     fire(t, 'pointerup', x, y, { button: 0, buttons: 0, detail: 1 });
     fire(t, 'mouseup', x, y, { button: 0, buttons: 0, detail: 1 });
+    // log przed click – click może od razu zmienić stronę (nawigacja), a wpis ma trafić do bufora
+    tel('tel:auto_klik', `${descr(el)} @${x},${y}, przytrzymanie ${Date.now() - tDown} ms, całość ${Date.now() - tStart} ms`);
     fire(t, 'click', x, y, { button: 0, buttons: 0, detail: 1 });   // click z współrzędnymi; wywołuje też domyślną akcję przycisku/linku
     ptr = { x, y };
   }
