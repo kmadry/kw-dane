@@ -35,7 +35,7 @@ export default function Przeglad() {
   if (s) for (const k of STATUS_ORDER) prioOther[k] = (s.wg_statusu[k] || 0) - (s.priorytet_wg_statusu[k] || 0);
   const otherTotal = total - prioTotal;
   const pct = (a: number, b: number) => (b ? `${Math.round((100 * a) / b)}%` : '–');
-  const limitDzis = ust?.limit_dzienny ?? 300;
+  const limitDzis = ust?.limit_dzienny ?? 0;
 
   return (
     <>
@@ -50,7 +50,7 @@ export default function Przeglad() {
         <div className="card stat"><span className="l">KW lokali (najniższy priorytet)</span>
           <span className="v">{s ? fmtN(s.lokale) : '…'}</span><span className="l">{s ? `${pct(s.lokale, total)} z ${fmtN(total)} ksiąg` : ''}</span></div>
         <div className="card stat"><span className="l">Dziś pobrano</span>
-          <span className="v">{s ? fmtN(s.dzis) : '…'}</span><span className="l">limit automatu: {limitDzis} / dobę</span></div>
+          <span className="v">{s ? fmtN(s.dzis) : '…'}</span><span className="l">{limitDzis > 0 ? `limit automatu: ${limitDzis} / dobę` : 'bez limitu dobowego'}</span></div>
         <div className="card stat"><span className="l">Blokady i captcha dziś</span>
           <span className={'v ' + (blok.data?.length ? 'no' : 'ok')}>{blok.data ? blok.data.length : '…'}</span>
           <span className="l">{blok.data?.[0] ? `ostatnia ${fmtDT(blok.data[0].t)}` : 'brak'}</span></div>

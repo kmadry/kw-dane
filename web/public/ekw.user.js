@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.22.8
+// @version      5.23.0
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -136,13 +136,13 @@
   // ===== Ustawienia z panelu (tabela kw_ustawienia przez RPC kw_ustawienia_skryptu) =====
   // Odczyt przy każdym odświeżeniu kolejki. Wartości są dodatkowo przycinane do twardych granic = stałych z 5.19.0,
   // więc ustawienie z panelu może tylko zaostrzyć limity, nigdy ich poluzować. Brak połączenia = ostatnie znane ustawienia.
-  const CFG_DEF = { limit_dzienny: 300, przerwa_co: 10, przerwa_min_s: 180, przerwa_max_s: 360, odstep_min_s: 30, odstep_max_s: 90,
+  const CFG_DEF = { limit_dzienny: 0, przerwa_co: 10, przerwa_min_s: 180, przerwa_max_s: 360, odstep_min_s: 30, odstep_max_s: 90,
     tylko_priorytetowe: false, okno_aktywne: false, okno_od: 8, okno_do: 20, kolejnosc_grupy: [0, 1, 2, 3, 4] };
   const clampN = (v, lo, hi, d) => { v = Math.round(Number(v)); return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; };
   function sanitizeCfg(c) {
     c = c && typeof c === 'object' ? c : {};
     const o = {
-      limit_dzienny: clampN(c.limit_dzienny, 1, 300, 300), przerwa_co: clampN(c.przerwa_co, 0, 10, 10),
+      limit_dzienny: clampN(c.limit_dzienny, 0, 32000, 0), przerwa_co: clampN(c.przerwa_co, 0, 10, 10),
       przerwa_min_s: clampN(c.przerwa_min_s, 180, 7200, 180), przerwa_max_s: clampN(c.przerwa_max_s, 180, 7200, 360),
       odstep_min_s: clampN(c.odstep_min_s, 30, 3600, 30), odstep_max_s: clampN(c.odstep_max_s, 30, 3600, 90),
       tylko_priorytetowe: c.tylko_priorytetowe === true, okno_aktywne: c.okno_aktywne === true,
@@ -593,7 +593,7 @@
   // ===== Bezpieczniki obciążenia: limity, przerwy i zatrzymanie przy problemach =====
   // Wartości z panelu (getCfg, przycięte do granic z 5.19.0); maxStreak jest stały.
   const LIM = {
-    get perDay() { return getCfg().limit_dzienny; },            // max ksiąg rozpoczętych w ciągu doby
+    get perDay() { return getCfg().limit_dzienny; },            // max ksiąg rozpoczętych w ciągu doby (0 = bez limitu dobowego)
     get breakEvery() { return getCfg().przerwa_co; },           // co tyle ksiąg – dłuższa przerwa (0 = bez przerw; odstęp między księgami nadal obowiązuje)
     get breakMs() { const c = getCfg(); return [c.przerwa_min_s * 1e3, c.przerwa_max_s * 1e3]; },
     get gapMs() { const c = getCfg(); return [c.odstep_min_s * 1e3, c.odstep_max_s * 1e3]; },   // odstęp między księgami
@@ -630,7 +630,7 @@
     let st; try { st = JSON.parse(GM_getValue('kw_stats', '{}')); } catch { st = {}; }
     if (st.day !== day) st = { day, n: 0, sinceBreak: 0, last: 0, pauseUntil: 0 };
     if (st.pauseUntil > now) { logEv('pauza', `trwa, jeszcze ${fmtMin(st.pauseUntil - now)}`); say(`Przerwa – wznowienie za ${fmtMin(st.pauseUntil - now)}.`); schedule('wznowienie po przerwie', st.pauseUntil - now + 500, autoNext); return false; }
-    if (st.n >= LIM.perDay) { logEv('limit', `dzienny limit ${LIM.perDay}`); stopAuto(`Dzienny limit ${LIM.perDay} ksiąg osiągnięty – Automat wyłączony do jutra.`); return false; }
+    if (LIM.perDay > 0 && st.n >= LIM.perDay) { logEv('limit', `dzienny limit ${LIM.perDay}`); stopAuto(`Dzienny limit ${LIM.perDay} ksiąg osiągnięty – Automat wyłączony do jutra.`); return false; }
     if ((GM_getValue('kw_streak', 0) || 0) >= LIM.maxStreak) { stopAuto(`${LIM.maxStreak} księgi pod rząd bez zapisu – Automat wyłączony. Sprawdź ręcznie.`); return false; }
     const gap = st.last + rnd(LIM.gapMs) - now;
     if (gap > 0) { logEv('odstep', `czekam ${Math.ceil(gap / 1000)} s`); schedule('następna księga', gap, autoNext); say(`Odstęp między księgami – ${Math.ceil(gap / 1000)} s.`); return false; }
