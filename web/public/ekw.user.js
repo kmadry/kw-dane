@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.22.4
+// @version      5.22.5
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -174,6 +174,7 @@
     <div id="ekw-body">
       <div id="ekw-last" style="margin:4px 0"></div>
       <div id="ekw-next" style="margin:2px 0;font-size:12px;color:#0a3d6b;font-weight:bold"></div>
+      <button id="ekw-now" style="display:none;margin:0 0 4px" title="Pomija odliczanie i wykonuje zaplanowaną akcję od razu">▶ Wykonaj teraz</button>
       <div id="ekw-auth" style="display:none">
         <div style="font-size:12px;margin-bottom:4px">Wpisz kod parowania z aplikacji (zakładka „Połącz skrypt z EKW”).</div>
         <input id="ekw-code" placeholder="KOD (8 znaków)" maxlength="8" style="width:100%;box-sizing:border-box;margin:2px 0;text-transform:uppercase">
@@ -413,6 +414,7 @@
   const fmtLeft = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return s >= 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} min` : `${s} s`; };
   setInterval(() => {
     const el = $('ekw-next'); if (!el) return;
+    { const nb = $('ekw-now'); if (nb) nb.style.display = GM_getValue('kw_auto', true) && nextAct && !nextAct.done ? '' : 'none'; }
     if (!GM_getValue('kw_auto', true)) el.textContent = '⏸ Automat wyłączony – brak zaplanowanych akcji';
     else if (nextAct && !nextAct.done) el.textContent = `⏱ Następna akcja za ${fmtLeft(nextAct.show - Date.now())} – ${nextAct.label}`;
     else el.textContent = '⏳ Trwa bieżący krok (strona w toku)…';
@@ -448,6 +450,12 @@
     autoNext();
   }, 15000);
 
+  $('ekw-now').onclick = (e) => {
+    e.preventDefault();
+    if (!nextAct || nextAct.done) { say('Brak zaplanowanej akcji do wykonania.', false); return; }
+    const a = nextAct; logEv('diag', `ręczne „Wykonaj teraz”: ${a.label} (do planu zostało ${Math.max(0, Math.round((a.t - Date.now()) / 1000))} s)`);
+    $('ekw-now').style.display = 'none'; fireAct(a);
+  };
   const autoOn = () => GM_getValue('kw_auto', true) !== false;
   $('ekw-auto').checked = autoOn();
   $('ekw-auto').onchange = (e) => { GM_setValue('kw_auto', e.target.checked); say(e.target.checked ? 'Automat włączony.' : 'Automat wyłączony.'); };
