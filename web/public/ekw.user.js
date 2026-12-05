@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.23.0
+// @version      5.23.1
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -174,6 +174,7 @@
     <div id="ekw-body">
       <div id="ekw-last" style="margin:4px 0"></div>
       <div id="ekw-next" style="margin:2px 0;font-size:12px;color:#0a3d6b;font-weight:bold"></div>
+      <div id="ekw-resp" style="font-size:11px;color:#666;margin:0 0 3px"></div>
       <button id="ekw-now" style="display:none;margin:0 0 4px" title="Pomija odliczanie i wykonuje zaplanowaną akcję od razu">▶ Wykonaj teraz</button>
       <div id="ekw-auth" style="display:none">
         <div style="font-size:12px;margin-bottom:4px">Wpisz kod parowania z aplikacji (zakładka „Połącz skrypt z EKW”).</div>
@@ -663,6 +664,33 @@
     logEv('start', `${next} (próba ${n + 1})`);
     say(`Szukam ${next}…`);
     clickLater(btn);
+  }
+
+  // ===== Czas odpowiedzi EKW (5.22.9): wpis „odpowiedz” przy każdym wczytaniu strony, „wolna-odpowiedz” gdy serwer zwleka =====
+  // Mierzy: ttfb (czas do pierwszego bajtu), dom, całość oraz czas OD WYSŁANIA formularza do wczytania kolejnej strony (to widzi użytkownik).
+  // Osobny wpis, gdy po wysłaniu formularza przez 15 s nie ma odpowiedzi albo submit zablokował strażnik strony (jQuery „submitted”).
+  {
+    const SLOW_TTFB = 2000, SLOW_LOAD = 6000, NO_ANSWER = 15000;
+    const path = location.pathname.replace(/^.*KsiegiWieczyste/, '') || '/';
+    document.addEventListener('submit', (e) => {
+      const f = e.target, sub = e.submitter, lab = String((sub && (sub.value || sub.id || sub.name)) || (f && f.action || '').replace(/^.*\//, '')).slice(0, 40);
+      const t = Date.now(); GM_setValue('kw_submit', JSON.stringify({ t, lab, auto: !e.isTrusted }));
+      setTimeout(() => { if (e.defaultPrevented) { GM_setValue('kw_submit', 'null'); logEv('wolna-odpowiedz', `submit „${lab}” zablokowany przez stronę (strażnik „submitted” – wcześniejszy formularz nadal czeka na odpowiedź)`); } }, 0);
+      setTimeout(() => { logEv('wolna-odpowiedz', `brak odpowiedzi EKW ${NO_ANSWER / 1000} s po wysłaniu „${lab}” (${f && (f.action || '').replace(/^.*\//, '')}) – strona nadal ta sama`); }, NO_ANSWER);
+    }, true);
+    const report = () => {
+      try {
+        const nav = performance.getEntriesByType('navigation')[0]; if (!nav) return;
+        const ttfb = Math.round(nav.responseStart - nav.requestStart), dom = Math.round(nav.domContentLoadedEventEnd), load = Math.round(nav.loadEventEnd || nav.duration);
+        let od = '', odMs = null; const sb = (() => { try { return JSON.parse(GM_getValue('kw_submit', 'null')); } catch { return null; } })();
+        if (sb && Date.now() - sb.t < 10 * 60e3) { odMs = Date.now() - sb.t; od = ` | od wysłania „${sb.lab}”${sb.auto ? ' (automat)' : ''}: ${odMs} ms`; GM_setValue('kw_submit', 'null'); }
+        const slow = ttfb > SLOW_TTFB || load > SLOW_LOAD || (odMs != null && odMs > NO_ANSWER);
+        logEv(slow ? 'wolna-odpowiedz' : 'odpowiedz', `${path} ttfb=${ttfb} ms, dom=${dom} ms, całość=${load} ms, status=${nav.responseStatus || '?'}${od}`);
+        const el = box.querySelector('#ekw-resp');
+        if (el) { el.style.color = slow ? '#b00' : '#666'; el.textContent = `Odpowiedź EKW: ${odMs != null ? (odMs / 1000).toFixed(1) + ' s od kliku, ' : ''}ttfb ${ttfb} ms${slow ? ' – WOLNO' : ''}`; }
+      } catch {}
+    };
+    if (document.readyState === 'complete') setTimeout(report, 300); else window.addEventListener('load', () => setTimeout(report, 300));
   }
 
   // ----- start: stan, auto-odświeżanie, zapis oglądanej strony -----
