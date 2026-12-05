@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EKW – zapis ksiąg wieczystych do bazy (kod parowania)
 // @namespace    https://github.com/
-// @version      5.20.1
+// @version      5.20.2
 // @description  Po sparowaniu z kontem (jednorazowy kod z aplikacji www) pobiera z Twojej bazy Supabase listę ksiąg bez kompletnych danych, a gdy sam je oglądasz w EUKW, zapisuje dane (dane identyfikacyjne + Działy I-O…IV) z powrotem do bazy. Dziennik zapisuje też Twoje akcje na stronie EUKW (kliknięcia i wciskane klawisze). Nie wysyła własnych zapytań do EUKW.
 // @match        https://przegladarka-ekw.ms.gov.pl/eukw_prz/KsiegiWieczyste/*
 // @grant        GM_getValue
@@ -390,18 +390,37 @@
   window.addEventListener('pagehide', () => { commitIn(); flushLog(); });
 
   // Planowanie akcji z odliczaniem: pokazuje w panelu, co i za ile nastąpi.
-  let nextAct = null;
-  function schedule(label, ms, fn) {
-    const act = { t: Date.now() + ms, label };
-    nextAct = act;
-    setTimeout(() => { if (nextAct === act) nextAct = null; fn(); }, ms);
+  // Każda zaplanowana akcja odpala się dokładnie raz: z własnego setTimeout albo ze strażnika co 1 s
+  // (gdy przeglądarka przyhamowała timery w tle). show = moment pokazywany w odliczaniu (może być późniejszy niż kolejne sprawdzenie).
+  let nextAct = null, lastFire = Date.now();
+  function fireAct(a) {
+    if (a.done) return;
+    a.done = true; clearTimeout(a.h); lastFire = Date.now();
+    if (nextAct === a) nextAct = null;
+    a.fn();
   }
+  function schedule(label, ms, fn, shownMs) {
+    const now = Date.now();
+    const act = { t: now + ms, show: now + (shownMs == null ? ms : shownMs), label, fn, done: false };
+    act.h = setTimeout(() => fireAct(act), ms);
+    nextAct = act;
+  }
+  setInterval(() => { if (nextAct && !nextAct.done && Date.now() >= nextAct.t) fireAct(nextAct); }, 1000);
   const fmtLeft = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return s >= 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} min` : `${s} s`; };
   setInterval(() => {
     const el = $('ekw-next'); if (!el) return;
-    if (nextAct && nextAct.t > Date.now() - 1500) el.textContent = `⏱ ${nextAct.label} za ${fmtLeft(nextAct.t - Date.now())}`;
-    else el.textContent = '';
+    if (!GM_getValue('kw_auto', true)) el.textContent = '⏸ Automat wyłączony – brak zaplanowanych akcji';
+    else if (nextAct && !nextAct.done) el.textContent = `⏱ Następna akcja za ${fmtLeft(nextAct.show - Date.now())} – ${nextAct.label}`;
+    else el.textContent = '⏳ Trwa bieżący krok (strona w toku)…';
   }, 250);
+  // Strażnik zawieszenia: na stronie wyszukiwania, przy włączonym Automacie i bez żadnej zaplanowanej akcji przez 30 s – wznów cykl.
+  setInterval(() => {
+    if (!GM_getValue('kw_auto', true) || !getSession() || nextAct) return;
+    if (Date.now() - lastFire < 30000 || Date.now() - T0 < 30000) return;
+    if (!document.querySelector('#wyszukaj') || !document.querySelector('#kodWydzialuInput')) return;
+    logEv('strażnik', 'brak zaplanowanej akcji – wznawiam cykl');
+    autoNext();
+  }, 15000);
 
   const autoOn = () => GM_getValue('kw_auto', true) !== false;
   $('ekw-auto').checked = autoOn();
@@ -554,8 +573,9 @@
   function canStartBook() {
     const prob = pageProblem();
     if (prob === 'block') { logEv('blokada', 'komunikat blokady/limitu na stronie'); stopAuto('Serwer EKW zgłasza blokadę/limit – Automat wyłączony. Odczekaj i wznów ręcznie.'); return false; }
-    if (prob === 'captcha') { logEv('captcha', 'wymagane ręczne rozwiązanie'); say('Wymagane captcha – rozwiąż je ręcznie; Automat czeka.', false); return false; }
-    if (!inWorkWindow()) { const c = getCfg(); say(`Poza oknem godzin pracy (${c.okno_od}:00–${c.okno_do}:00) – Automat czeka.`); schedule('okno godzin pracy', 5 * 60e3, autoNext); return false; }
+    if (prob === 'captcha') { logEv('captcha', 'wymagane ręczne rozwiązanie'); say('Wymagane captcha – rozwiąż je ręcznie; Automat czeka.', false); schedule('ponowne sprawdzenie captcha', 30e3, autoNext); return false; }
+    if (!inWorkWindow()) { const c = getCfg(); say(`Poza oknem godzin pracy (${c.okno_od}:00–${c.okno_do}:00) – Automat czeka.`); const d = new Date(), op = new Date(d); op.setHours(c.okno_od, 0, 0, 0); if (op <= d) op.setDate(op.getDate() + 1);
+      const toOpen = op - d; schedule(`otwarcie okna godzin pracy (${c.okno_od}:00)`, Math.min(toOpen, 10 * 60e3), autoNext, toOpen); return false; }
     const now = Date.now();
     const day = new Date().toISOString().slice(0, 10);
     let st; try { st = JSON.parse(GM_getValue('kw_stats', '{}')); } catch { st = {}; }
@@ -573,13 +593,19 @@
   }
 
   // Strona kryteriów: odśwież kolejkę z bazy, wpisz następną księgę i kliknij „Wyszukaj Księgę”.
+  let autoBusy = false;
   async function autoNext() {
+    if (autoBusy) return;
+    autoBusy = true;
+    try { await autoNextInner(); } finally { autoBusy = false; }
+  }
+  async function autoNextInner() {
     if (!autoOn() || !getSession()) return;
     const btn = document.querySelector('#wyszukaj');
     if (!btn || !document.querySelector('#kodWydzialuInput')) return;
     await refresh(true);
     const next = fillNext();
-    if (!next) { say('Kolejka pusta – wszystkie księgi uzupełnione.'); return; }
+    if (!next) { say('Kolejka pusta – wszystkie księgi uzupełnione.'); schedule('ponowne sprawdzenie kolejki', 10 * 60e3, autoNext); return; }
     if (!canStartBook()) return;
     const tries = getTries(), t = tries[next];
     const n = t && Date.now() - t.t < 30 * 60 * 1000 ? t.n : 0;
